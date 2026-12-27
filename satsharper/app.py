@@ -50,7 +50,7 @@ CSS = """<style>
 .satsharper-map .leaflet-sbs-divider { background:#FFCB57 !important; width:3px !important; }
  .satsharper-map .satsharper {
   font-family: system-ui, sans-serif; border-radius: 14px; box-shadow: 0 3px 20px #0a28302b;
-  border: 1px solid #d2e1e6; overflow: hidden; max-width: min(80vw,316px);
+  border: 1px solid #d2e1e6; overflow: hidden; max-width: min(80vw,396px);
 }
 .satsharper-map .satsharper button {border-radius:7px;transition:background-color .13s,filter .13s;font-size:13px;}
 .satsharper-map .satsharper button:hover { filter:brightness(.95); }
@@ -70,7 +70,7 @@ CSS = """<style>
 .satsharper-map .satsharper .widget-label {font-size:12px;font-weight:500;text-align:left;}
 .satsharper-map .satsharper .widget-button,.satsharper-map .satsharper .widget-html,
 .satsharper-map .satsharper .widget-hbox,.satsharper-map .satsharper .widget-vbox {flex-shrink:0}
-.satsharper-map .leaflet-control-widget:has(.satsharper) {border:0;box-shadow:none;background:transparent;}
+.satsharper-map .leaflet-widgetcontrol:has(.satsharper) {border:0;box-shadow:none;background:transparent;}
 .satsharper-map .leaflet-bar {border-radius:8px;overflow:hidden}
 .satsharper-map .leaflet-container {font-family:system-ui,sans-serif;background:#dce7e9;}
 </style>"""
@@ -176,7 +176,7 @@ class SatSharper(W.VBox):
             continuous_update=False,
             layout=W.Layout(flex="1 1 auto", width="auto", min_width="0px"),
         )
-        self.search_go = _button("", "ss-blue", "search", "38px", "Search")
+        self.search_go = _button("Find", "ss-blue", "", "54px", "Search")
         self.places = W.Dropdown(options=[], layout=W.Layout(width="100%", display="none"))
         # 1 area
         self.up_area = W.FileUpload(accept=ACCEPT, multiple=True, description="Upload my area", layout=full)
@@ -352,7 +352,7 @@ class SatSharper(W.VBox):
             L.FullScreenControl(position="topleft"),
             L.WidgetControl(widget=self.panel, position="topright"),
             L.WidgetControl(widget=self.compare_box, position="bottomleft"),
-            L.ScaleControl(position="bottomright", imperial=False),
+            L.ScaleControl(position="bottomright", imperial=False, max_width=105),
         ):
             self.map.add(c)
 
@@ -517,6 +517,10 @@ class SatSharper(W.VBox):
         if self._split is not None:
             self.map.remove(self._split)
             self._split = None
+            for key in (LOW, HIGH):
+                layer = self._layers.get(key)
+                if layer is not None and layer not in self.map.layers:
+                    self.map.add(layer)
 
     def _look(self, what):
         low, high = self._layers.get(LOW), self._layers.get(HIGH)
@@ -526,10 +530,13 @@ class SatSharper(W.VBox):
         if high is not None:
             high.visible = what in (HIGH, SLIDER)
         if what == SLIDER and low is not None and high is not None:
+            # SplitMapControl supplies its own layer views. Avoid duplicate
+            # overlays (which otherwise also double the chosen opacity).
+            self.map.layers = tuple(x for x in self.map.layers if x not in (low, high))
             self._split = L.SplitMapControl(left_layer=low, right_layer=high)
             self.map.add(self._split)
         self.view_msg.value = {
-            SLIDER: "<b>10 m source</b> &nbsp; ◀ &nbsp; Drag to compare &nbsp; ▶ &nbsp; <b>2.5 m estimate</b>",
+            SLIDER: "<b>10 m source</b> &nbsp; · &nbsp; Drag to compare &nbsp; · &nbsp; <b>2.5 m estimate</b>",
             LOW: "<b>Original · 10 m</b> &nbsp; RGB preview",
             HIGH: "<b>2.5 m grid</b> · Estimated detail",
             HIDE: "The image is hidden.",
@@ -671,7 +678,7 @@ class SatSharper(W.VBox):
             lo, la = geom["coordinates"][:2]
             self.lat.value, self.lon.value = round(la, 6), round(lo, 6)
             self.map.center, self.map.zoom = (la, lo), 14
-            self.area = None
+            self.area, self.images, self.pick.options = None, [], []
             self._clear_images()
             self._say(
                 f"&#10004; {escape(name)} is one point. Choose the size in km, then press <b>Load box</b>.",

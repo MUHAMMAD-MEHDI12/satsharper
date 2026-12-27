@@ -1,84 +1,123 @@
 # SatSharper
 
-Makes Sentinel-2 satellite images sharper, from 10 m to 2.5 m, and keeps them on the same place on the map. No coding is needed.
+Explore Sentinel-2 surface reflectance in Jupyter or Colab. Draw an area, inspect original pixels, and compare the 10 m observation with a reconstruction on a 2.5 m grid.
 
-[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/MUHAMMAD-MEHDI12/satsharper/blob/main/SatSharper.ipynb)
+[![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/MUHAMMAD-MEHDI12/satsharper/blob/main/SatSharper.ipynb)
 
-## Use it
+**The 2.5 m spacing describes the output grid.** Interpolation and generative AI both estimate detail. Use the 10 m observations for quantitative analysis unless an independent reference supports your specific application.
 
-In Google Colab, first choose **Runtime > Change runtime type > T4 GPU**. Then:
+## Start on a CPU
+
+Open the notebook above and run both cells. In a local notebook with Python 3.10 or newer, install with
 
 ```python
-!pip install -q git+https://github.com/MUHAMMAD-MEHDI12/satsharper
+%pip install -q -U git+https://github.com/MUHAMMAD-MEHDI12/satsharper.git
 ```
 
 ```python
-import satsharper
+import satsharper as ss
 
-m = satsharper.super_resolution()
+m = ss.Map(center=(31.505, 74.295), zoom=14)
 m
 ```
 
-A map opens, with one panel on it. Click **SatSharper** to open or close the panel.
+The existing `ss.super_resolution()` entry point still works. The CPU installation requires neither PyTorch nor a model download. Restart an existing kernel after upgrading.
 
-1. **Search** a place, or write latitude, longitude
-2. **Draw** a box or a polygon, or **upload** a vector file, or type the centre and size
-3. The clearest real Sentinel-2 image (10 m) comes to the map by itself. You can choose another date
-4. Press **Make it sharper**
-5. Move the **slider**: left is the original 10 m, right is the sharp 2.5 m
-6. **Download** the original, the sharp GeoTIFF, a before and after picture, and a check report
+1. Search by name or latitude and longitude. Draw a polygon or rectangle, upload a boundary, or choose **Local GeoTIFF**.
+2. Use **Sentinel-2 scenes** to set inclusive UTC dates and the maximum excluded fraction. If nothing qualifies, expand the dates or adjust the limit.
+3. Select **Inspect** and click the image to read the four original reflectances. Adjust opacity and basemaps under **Layers and checks**.
+4. Choose **Create 2.5 m estimate**. Drag the divider, switch views or return to the full extent with **Fit area**.
+5. Select **Download** for a ZIP. The files also remain in `m.files`. The **Reset** button clears the map and its scene cache while keeping exports on disk.
 
-## Vector files
+## Choose a method
 
-Shapefile (select .shp, .shx, .dbf and .prj together, no zip needed), GeoJSON, TopoJSON, KML, KMZ, GeoPackage, GML, GPX, FlatGeobuf, MapInfo TAB and MIF, GeoParquet, CSV (latitude and longitude, or WKT), and a zip of any of these, or of a File Geodatabase.
+| Method | How it works | Requirements |
+| --- | --- | --- |
+| CPU · Bicubic | Cubic interpolation in strips, followed by a correction to preserve source block means. Near missing data the parent value is replicated. | Default, deterministic, no weights |
+| AI · OpenSR | LDSR-S2, three DPM-Solver++ steps, back projection, overlapping 128 × 128 tiles and weighted blending. Fine texture can be invented. | Python 3.12+, optional AI extra, CUDA when available or slower CPU inference |
+| Custom | Supply a callable via `model=` that maps a float32 Torch tensor of shape (1, 4, 128, 128) to (1, 4, 512, 512). | PyTorch and your own model |
 
-If the file has only lines or points, the box around them is used.
-
-## Use it with code
-
-```python
-m = satsharper.super_resolution(area="my_area.shp")
-m.search("Attabad Lake")
-m.set_box(36.32, 74.87, km=3)
-m.find_images("2026-08-01", "2026-09-30", cloud=10)
-m.run()
-m.compare("Slider")                        # or "10 m", "2.5 m", "Hide"
-m.files                                    # where the results are
-
-satsharper.sharpen("my_10m_image.tif")     # one image, without the map
-```
-
-Google Earth Engine instead of the free source (`pip install earthengine-api` first):
+**Upgrading from 0.2** changes the default to constrained bicubic. To use OpenSR, install its dependencies and select the AI method explicitly.
 
 ```python
-m = satsharper.super_resolution(source="earthengine", project="your-project-id")
+%pip install -q "satsharper[ai] @ git+https://github.com/MUHAMMAD-MEHDI12/satsharper.git"
 ```
 
-## What is real, and what is AI
+```python
+m = ss.Map(method="opensr", seed=42)
+m
+```
 
-- The average of every 4 x 4 block of new pixels is the value that the satellite measured. The tool checks this every time.
-- The detail inside each 10 m pixel is estimated by AI. It can be wrong.
-- Use the new image to look and to map. Use the original 10 m image for measurements.
+The first AI run verifies and caches a 1.13 GB checkpoint. The model is never silently substituted. Different devices or library versions can produce different results. The optional five-run spread layer summarizes stochastic variation across seeds 100 through 104. It cannot detect systematic bias.
 
-## Limits
+## Work with code
 
-- Works only with 10 m Sentinel-2 images (red, green, blue, near-infrared)
-- Each side of the area must be under 10 km
-- Without a GPU it works, but it is slow
-- This is a demo for research and learning
+```python
+m = ss.Map()
+m.set_box(31.505, 74.295, km=2)
+m.find_images("2025-11-01", "2025-11-10", cloud=10)
+paths = m.run(validate=True)
+print(paths["zip"], m.audit["checks"])
+m.compare("Slider")  # also "10 m", "2.5 m" and "Hide"
+m
+```
 
-## Make a new version
+To process a local file without a map or network connection, use
 
-1. Change the code in the `satsharper` folder. The screen is in `app.py`, the image work in `core.py`, the file types in `vector.py`, the image sources in `sources.py`, the AI model in `model.py`
-2. Run `pytest` to check that nothing broke
-3. Raise the number in `satsharper/_version.py`, for example from 0.1.0 to 0.2.0, and write one line in `CHANGELOG.md`
-4. Commit to GitHub
+```python
+import satsharper as ss
 
-A new Colab session gets the newest version by itself. On a computer, run `pip install -U git+https://github.com/MUHAMMAD-MEHDI12/satsharper`. Without a higher number, pip keeps the old version.
+output = ss.sharpen("scene_10m.tif", method="cpu", encoding="auto")
+print(ss.check("scene_10m.tif", output))
+```
 
-## Credits
+### Inputs and quality masks
 
-- AI model: LDSR-S2 by [ESA OpenSR](https://github.com/ESAOpenSR/opensr-model), MIT License. Paper: Donike et al. (2025), IEEE JSTARS, [doi:10.1109/JSTARS.2025.3542220](https://doi.org/10.1109/JSTARS.2025.3542220)
-- Data: contains modified Copernicus Sentinel-2 data, from Microsoft Planetary Computer or Google Earth Engine
-- Place search: OpenStreetMap contributors. Basemaps: Esri
-- Tool made by Muhammad Mehdi, GeoScape Analytics Lab (GSAL), Institute of Geography, University of the Punjab
+- Supply exactly four north-up 10 m bands in red, green, blue and near-infrared order (B04, B03, B02, B08). Use a projected CRS in metres. Each side can be up to 1,000 source pixels, including grid alignment. The map uses latitude, longitude and GeoJSON uses longitude, latitude.
+- For local GeoTIFFs, **auto** applies embedded scales and offsets first. Otherwise integers mean reflectance × 10,000 and floats mean reflectance. Use `encoding="scaled"`, `"reflectance"` or `"offset"` to override. The last option applies (DN − 1000) / 10000 only for raw files whose metadata specifies that correction. Mask local clouds yourself. Verify unlabeled band order before use.
+- The free source searches up to 40 Microsoft Planetary Computer L2A candidates, reads product-specific offsets and quantification, and screens SCL classes 0, 1, 3, 8, 9 and 10. Snow and ice are retained. Scene ranking is approximate and residual clouds can remain.
+- Google Earth Engine uses the already harmonized collection with SCL and Cloud Score+ at cs_cdf ≥ 0.6. Install the `earthengine` extra and use `ss.Map(source="earthengine", project="your-project-id")`. The two providers can produce different masks.
+- Missing or nonpositive values in any band exclude the entire pixel. This can underrepresent very dark surfaces, including water. The exported source is the masked, scaled crop. The map keeps cells centred inside the polygon, excluding holes.
+- Vector input supports GeoJSON, GeoPackage, KML/KMZ, shapefile with sidecars, GML, GPX, FlatGeobuf, MapInfo, CSV, ZIP and other GDAL-supported formats. GeoParquet needs the `parquet` extra. Points and lines use a box. A single point prompts for a side length.
+
+### Interpret an export
+
+The ZIP contains two four-band GeoTIFFs, a paired preview, a text report, `run.json`, and the boundary and spread layer when applicable. GeoTIFF values are uint16 with scale 0.0001 and zero reserved for missing imagery. Both previews use the source colour stretch and can be downsampled. The exported grids retain their full dimensions.
+
+- **Consistency** checks the CRS, transform, fourfold grid dimensions, validity masks and 4 × 4 means after writing. Maximum allowed absolute difference is 0.000101 reflectance. Passing is expected by construction and cannot establish fine-resolution accuracy.
+- **Reduced-resolution test** averages complete source blocks to 40 m and predicts the known 10 m pixels. It compares the selected method with nearest neighbour and ordinary bicubic on identical valid pixels. This test is enabled by default for CPU and optional for AI.
+- **Independent comparison** requires separately acquired, co-registered 2.5 m RGB-NIR surface reflectance with comparable spectral response, time and masks. Check these assumptions yourself. The function rejects grid mismatches. It reports common coverage, MAE, RMSE, bias and per-band RMSE, with an optional spatial error map.
+
+```python
+metrics = ss.validate_reference(
+    paths["sharp"], "independent_reference.tif", error_map="absolute_error.tif"
+)
+print(metrics)
+```
+
+For an untagged reference stored as reflectance × 10,000 pass `reference_scale=0.0001`. Use geographically independent sites, seasons and land-cover types before claiming performance beyond an individual scene.
+
+## Reproducible Lahore example
+
+One Sentinel-2B L2A crop acquired on 2 November 2025, tile 43RDQ, processing baseline 05.11. The full projected crop in EPSG:32643 is 250 × 269 pixels. The 40 m to 10 m experiment evaluated 66,464 pixels after excluding incomplete edge blocks.
+
+| Reconstruction | MAE | RMSE |
+| --- | ---: | ---: |
+| Nearest neighbour | 0.01085 | 0.01604 |
+| Ordinary bicubic | 0.01006 | 0.01460 |
+| SatSharper CPU | 0.00970 | 0.01419 |
+| OpenSR, seed 42 | 0.01284 | 0.01793 |
+
+Errors are in reflectance units across all four bands. This one-scene result gives no independent evidence of accuracy at 2.5 m. The simplified box averaging also differs from a real instrument response.
+
+After installing the package, run [examples/lahore.py](examples/lahore.py) from a checkout to reproduce the CPU comparison. Add `--ai` with the AI extra installed for the OpenSR row. The script fetches the exact STAC item and uses the rectangular native window before any optional polygon clipping.
+
+## Development and attribution
+
+Run `python -m pip install -e ".[test]"` and `python -m pytest -q`. Torch-specific tests skip when PyTorch is absent. The offline suite uses controlled inputs. The Lahore example requires a network connection.
+
+Created by Muhammad Mehdi, GeoScape Analytics Lab, Institute of Geography, University of the Punjab. MIT license.
+
+- [ESA OpenSR](https://github.com/ESAOpenSR/opensr-model) and [Donike et al. (2025)](https://doi.org/10.1109/JSTARS.2025.3542220)
+- Modified Copernicus Sentinel-2 data via [Microsoft Planetary Computer](https://planetarycomputer.microsoft.com/dataset/sentinel-2-l2a) or [Earth Engine](https://developers.google.com/earth-engine/datasets/catalog/COPERNICUS_S2_SR_HARMONIZED)
+- OpenStreetMap contributors for search, Esri and its providers for basemaps, ipyleaflet and ipywidgets for notebook interaction

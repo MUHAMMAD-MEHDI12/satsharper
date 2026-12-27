@@ -5,3 +5,8 @@ dist/
 .pytest_cache/
 .ipynb_checkpoints/
 satsharper_output/
+
+.venv/
+.ruff_cache/
+*.ckpt
+*.ckpt.tmp

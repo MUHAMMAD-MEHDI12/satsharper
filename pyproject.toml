@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "satsharper"
+dynamic = ["version"]
+description = "Sharper Sentinel-2 images, from 10 m to 2.5 m, on an interactive map"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+authors = [{ name = "Muhammad Mehdi" }]
+keywords = ["sentinel-2", "super-resolution", "remote sensing", "geoai", "gis"]
+dependencies = [
+    "numpy", "rasterio>=1.4", "geopandas>=1.0", "pyogrio", "shapely>=2.0", "pandas",
+    "ipyleaflet>=0.17", "ipywidgets>=7.6", "matplotlib>=3.8", "pillow", "requests",
+    "opensr-model==1.2.3", "omegaconf>=2.3",
+]
+
+[project.optional-dependencies]
+earthengine = ["earthengine-api"]
+test = ["pytest"]
+
+[tool.setuptools]
+packages = ["satsharper"]
+
+[tool.setuptools.dynamic]
+version = { attr = "satsharper._version.__version__" }

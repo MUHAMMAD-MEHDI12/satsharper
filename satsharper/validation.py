@@ -79,6 +79,19 @@ def validate_reference(estimate, reference, *, reference_scale: float = 1.0, err
             raise ValueError(
                 "Reference and estimate need matching 2.5 m grids, CRS, extent and four RGB-NIR bands."
             )
+        if "SatSharper" in b.tags() or Path(estimate).resolve() == Path(reference).resolve():
+            raise ValueError("Choose an independent reference. A SatSharper estimate cannot validate itself.")
+        if rasterio.enums.ColorInterp.alpha in b.colorinterp:
+            raise ValueError("The reference needs four spectral bands. Alpha is not a NIR band.")
+        if reference_scale != 1.0 and (any(k != 1 for k in b.scales) or any(b.offsets)):
+            raise ValueError("This file already has scale metadata. Choose Metadata / reflectance.")
+        for label, allowed in zip(
+            b.descriptions,
+            (("red", "b04", "b4"), ("green", "b03", "b3"), ("blue", "b02", "b2"), ("nir", "b08", "b8")),
+        ):
+            label = (label or "").strip().lower()
+            if (label in NAMES or (label.startswith("b") and label[1:].isdigit())) and label not in allowed:
+                raise ValueError("Check reference band order. Expected red, green, blue, NIR.")
         sums = np.zeros((3, 4), dtype="float64")
         count = 0
         if error_map:
@@ -89,8 +102,13 @@ def validate_reference(estimate, reference, *, reference_scale: float = 1.0, err
                 arr = src.read(window=win, masked=True).astype("float64").filled(np.nan)
                 return arr * np.asarray(src.scales)[:, None, None] + np.asarray(src.offsets)[:, None, None]
 
-            diff = values(a) - values(b) * reference_scale
+            actual = values(b) * reference_scale
+            diff = values(a) - actual
             valid = np.isfinite(diff).all(axis=0)
+            if valid.any() and (actual[:, valid].max() > 6.5535 or actual[:, valid].min() < -1):
+                raise ValueError(
+                    "Check reference reflectance units. For untagged scaled integers select DN ÷ 10,000."
+                )
             if error_map:
                 part = np.abs(diff).mean(axis=0)
                 part[~valid] = np.nan

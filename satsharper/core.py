@@ -244,10 +244,10 @@ def picture(lr, hr, path, title=""):
     ax = fig.subplots(2, 2)
     s = SCALE
     for a, im, t in (
-        (ax[0, 0], f(lr), "Original, 10 m"),
-        (ax[0, 1], f(hr[:, ::stride, ::stride]), "Estimated · 2.5 m grid"),
-        (ax[1, 0], f(lr[:, r : r + n, c : c + n]), "Zoom of the centre, 10 m"),
-        (ax[1, 1], f(hr[:, r * s : (r + n) * s, c * s : (c + n) * s]), "Zoom of the centre, 2.5 m"),
+        (ax[0, 0], f(lr), "Before · Original 10 m"),
+        (ax[0, 1], f(hr[:, ::stride, ::stride]), "After · Estimated 2.5 m grid"),
+        (ax[1, 0], f(lr[:, r : r + n, c : c + n]), "Before · 10 m detail"),
+        (ax[1, 1], f(hr[:, r * s : (r + n) * s, c * s : (c + n) * s]), "After · Estimated detail"),
     ):
         a.imshow(im, interpolation="nearest")
         a.set_title(t, fontsize=14)

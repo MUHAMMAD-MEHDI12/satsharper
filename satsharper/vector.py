@@ -1,8 +1,42 @@
 """Read an area from almost any vector file."""
+
 import io, json, os, tempfile, zipfile
 
-SIDE = (".shx", ".dbf", ".prj", ".cpg", ".sbn", ".sbx", ".qix", ".qmd", ".dat", ".map", ".id", ".ind", ".mid", ".xsd", ".gfs", ".xml")
-MAIN = (".shp", ".gpkg", ".geojson", ".topojson", ".json", ".kml", ".gml", ".gpx", ".fgb", ".tab", ".mif", ".parquet", ".csv")
+SIDE = (
+    ".shx",
+    ".dbf",
+    ".prj",
+    ".cpg",
+    ".sbn",
+    ".sbx",
+    ".qix",
+    ".qmd",
+    ".dat",
+    ".map",
+    ".id",
+    ".ind",
+    ".mid",
+    ".xsd",
+    ".gfs",
+    ".xml",
+)
+MAIN = (
+    ".shp",
+    ".gpkg",
+    ".geojson",
+    ".topojson",
+    ".json",
+    ".kml",
+    ".gml",
+    ".gpx",
+    ".fgb",
+    ".tab",
+    ".mif",
+    ".parquet",
+    ".geoparquet",
+    ".pq",
+    ".csv",
+)
 ACCEPT = ",".join(MAIN + (".kmz", ".zip") + SIDE)
 HELP = "Shapefile, GeoJSON, TopoJSON, KML, KMZ, GeoPackage, GML, GPX, FlatGeobuf, MapInfo, GeoParquet, CSV, or a zip"
 
@@ -38,43 +72,59 @@ def read_vector(files, crs=None):
                     dirs.remove(x)
                 elif x.startswith(("__MACOSX", ".")):
                     dirs.remove(x)
-            found += [(MAIN.index(os.path.splitext(n.lower())[1]), os.path.join(root, n)) for n in names
-                      if os.path.splitext(n.lower())[1] in MAIN and not n.startswith(".")]
+            found += [
+                (MAIN.index(os.path.splitext(n.lower())[1]), os.path.join(root, n))
+                for n in names
+                if os.path.splitext(n.lower())[1] in MAIN and not n.startswith(".")
+            ]
         if not found:
             if any(n.lower().endswith(SIDE) for n in files):
-                raise ValueError("The .shp file is missing. Please select all files of the shapefile together: .shp, .shx, .dbf, .prj.")
+                raise ValueError(
+                    "The .shp file is missing. Please select all files of the shapefile together: .shp, .shx, .dbf, .prj."
+                )
             raise ValueError(f"I cannot read this file type. Please use: {HELP}.")
         found.sort()
         same = [p for k, p in found if k == found[0][0]]
         if len(same) > 1:
-            raise ValueError("There is more than one map file: " + ", ".join(os.path.basename(p) for p in same[:5]) + ". Please upload one at a time.")
+            raise ValueError(
+                "There is more than one map file: "
+                + ", ".join(os.path.basename(p) for p in same[:5])
+                + ". Please upload one at a time."
+            )
         return _to_lonlat(_read(same[0]), crs, same[0])
 
 
 def _read(path):
     import geopandas as gpd
     import pandas as pd
+
     ext = os.path.splitext(path.lower())[1]
     try:
         if ext == ".csv":
             return _read_csv(path)
-        if ext == ".parquet":
+        if ext in (".parquet", ".geoparquet", ".pq"):
             return gpd.read_parquet(path)
         import pyogrio
+
         if ext == ".shp":
             pyogrio.set_gdal_config_options({"SHAPE_RESTORE_SHX": "YES"})
-            with open(path, "rb") as f:                                # read a copy when .shx is missing, so the person's folder is not changed
+            with open(
+                path, "rb"
+            ) as f:  # read a copy when .shx is missing, so the person's folder is not changed
                 raw = f.read()
             if not os.path.exists(path[:-4] + ".shx") and not os.path.exists(path[:-4] + ".SHX"):
                 with tempfile.TemporaryDirectory() as d:
                     for e in (".prj", ".PRJ", ".dbf", ".DBF"):
                         if os.path.exists(path[:-4] + e):
-                            with open(path[:-4] + e, "rb") as f, open(os.path.join(d, "a" + e.lower()), "wb") as g:
+                            with (
+                                open(path[:-4] + e, "rb") as f,
+                                open(os.path.join(d, "a" + e.lower()), "wb") as g,
+                            ):
                                 g.write(f.read())
                     with open(os.path.join(d, "a.shp"), "wb") as g:
                         g.write(raw)
                     return gpd.read_file(os.path.join(d, "a.shp"))
-        parts = []                                                     # KML, GPX, GPKG and GDB can hold several layers
+        parts = []  # KML, GPX, GPKG and GDB can hold several layers
         for name, kind in pyogrio.list_layers(path):
             if kind is None:
                 continue
@@ -95,6 +145,7 @@ def _read(path):
 def _read_csv(path):
     import geopandas as gpd
     import pandas as pd
+
     t = pd.read_csv(path)
     col = {str(c).strip().lower(): c for c in t.columns}
     w = next((col[k] for k in ("wkt", "geometry", "geom", "the_geom") if k in col), None)
@@ -111,12 +162,17 @@ def _read_csv(path):
 def _to_lonlat(g, crs, path):
     import numpy as np
     import shapely
+
     g = g[g.geometry.notna() & ~g.geometry.is_empty]
     if g.empty:
         raise ValueError("The file has no shapes.")
     if g.crs is None:
         if crs is None:
-            more = " Please select the .prj file together with the .shp file." if path.lower().endswith(".shp") else ""
+            more = (
+                " Please select the .prj file together with the .shp file."
+                if path.lower().endswith(".shp")
+                else ""
+            )
             raise ValueError(f"{os.path.basename(path)} does not say its coordinate system.{more}")
         g = g.set_crs(crs)
     g = g[["geometry"]] if g.geometry.name == "geometry" else g[[g.geometry.name]].rename_geometry("geometry")
@@ -124,7 +180,9 @@ def _to_lonlat(g, crs, path):
     g["geometry"] = shapely.force_2d(g.geometry.values)
     x0, y0, x1, y1 = g.total_bounds
     if not np.isfinite([x0, y0, x1, y1]).all() or x0 < -180.001 or x1 > 180.001 or y0 < -90.001 or y1 > 90.001:
-        raise ValueError("The coordinates are not real places on the Earth. Please check the coordinate system of the file.")
+        raise ValueError(
+            "The coordinates are not real places on the Earth. Please check the coordinate system of the file."
+        )
     return g.reset_index(drop=True)
 
 
@@ -132,6 +190,7 @@ def area_of(g):
     """All shapes -> (one GeoJSON area, "polygon" | "box" | "point"). Lines and points give the box around them."""
     import geopandas as gpd
     import shapely
+
     s = g.geometry.explode(index_parts=False)
     poly = s[s.geom_type.isin(["Polygon", "MultiPolygon"])]
     if len(poly):
@@ -140,7 +199,7 @@ def area_of(g):
         kind = "polygon"
     else:
         x0, y0, x1, y1 = s.total_bounds
-        if max(x1 - x0, y1 - y0) < 0.0015:                             # about 150 m: this is one place, not an area
+        if max(x1 - x0, y1 - y0) < 0.0015:  # about 150 m: this is one place, not an area
             u, kind = shapely.Point((x0 + x1) / 2, (y0 + y1) / 2), "point"
         else:
             u, kind = shapely.box(x0, y0, x1, y1), "box"
@@ -150,6 +209,7 @@ def area_of(g):
 def for_map(g, most=4000):
     """The shapes for the map only. Very detailed shapes are made lighter, so the map stays fast."""
     import shapely
+
     n = int(shapely.get_num_coordinates(g.geometry.values).sum())
     if n > most:
         x0, y0, x1, y1 = g.total_bounds

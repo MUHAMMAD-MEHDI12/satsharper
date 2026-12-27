@@ -17,17 +17,21 @@ Open the notebook above and run both cells. In a local notebook with Python 3.10
 ```python
 import satsharper as ss
 
-m = ss.Map(center=(31.505, 74.295), zoom=14)
+m = ss.Map()
 m
 ```
 
 The existing `ss.super_resolution()` entry point still works. The CPU installation requires neither PyTorch nor a model download. Restart an existing kernel after upgrading.
 
-1. Search by name or latitude and longitude. Draw a polygon or rectangle, upload a boundary, or choose **Local GeoTIFF**.
-2. Use **Sentinel-2 scenes** to set inclusive UTC dates and the maximum excluded fraction. If nothing qualifies, expand the dates or adjust the limit.
-3. Select **Inspect** and click the image to read the four original reflectances. Adjust opacity and basemaps under **Layers and checks**.
-4. Choose **Create 2.5 m estimate**. Drag the divider, switch views or return to the full extent with **Fit area**.
-5. Select **Download** for a ZIP. The files also remain in `m.files`. The **Reset** button clears the map and its scene cache while keeping exports on disk.
+1. Use **Search** at the top left to find a place or coordinates. Zoom in and draw a rectangle or polygon. A pin sets the centre for a box.
+2. Open **Tools** with the wrench at the top right. Select **Upload boundary** for a GeoPackage, GeoJSON or GeoParquet file. To process an image you already have, choose **Local GeoTIFF**.
+3. Use **Sentinel-2 scenes** to set inclusive UTC dates and a quality limit. To set dates before drawing, turn off automatic search under **Area of interest**.
+4. Click the stacked **Layers** icon for basemaps, boundary visibility and opacity. **Inspect** reads the four original reflectances at a clicked point.
+5. Select **Create 2.5 m estimate**. The slider labels follow the divider. **Before** shows the original 10 m pixels on the left. **After** shows the estimated grid on the right.
+6. Select **Verify** to recheck the saved GeoTIFFs. Open **Reference** to upload a separate, aligned 2.5 m RGB-NIR GeoTIFF for a quantitative comparison.
+7. Select **Download** for a ZIP. Files also remain in `m.files`. **Reset** clears map state and the scene cache while keeping exports on disk.
+
+The default map opens at world extent. To start in Lahore use `ss.Map(center=(31.505, 74.295), zoom=14)`.
 
 ## Choose a method
 
@@ -78,7 +82,21 @@ print(ss.check("scene_10m.tif", output))
 - The free source searches up to 40 Microsoft Planetary Computer L2A candidates, reads product-specific offsets and quantification, and screens SCL classes 0, 1, 3, 8, 9 and 10. Snow and ice are retained. Scene ranking is approximate and residual clouds can remain.
 - Google Earth Engine uses the already harmonized collection with SCL and Cloud Score+ at cs_cdf ≥ 0.6. Install the `earthengine` extra and use `ss.Map(source="earthengine", project="your-project-id")`. The two providers can produce different masks.
 - Missing or nonpositive values in any band exclude the entire pixel. This can underrepresent very dark surfaces, including water. The exported source is the masked, scaled crop. The map keeps cells centred inside the polygon, excluding holes.
-- Vector input supports GeoJSON, GeoPackage, KML/KMZ, shapefile with sidecars, GML, GPX, FlatGeobuf, MapInfo, CSV, ZIP and other GDAL-supported formats. GeoParquet needs the `parquet` extra. Points and lines use a box. A single point prompts for a side length.
+- Vector input supports GeoJSON, GeoPackage, KML/KMZ, shapefile with sidecars, GML, GPX, FlatGeobuf, MapInfo, CSV, ZIP and other GDAL-supported formats. GeoParquet is included in the standard install and accepts `.parquet`, `.geoparquet` and `.pq`. A GeoPackage with multiple spatial layers combines their geometries. Export a single layer first if you want only that boundary. Points and lines use a box. A single point prompts for a side length.
+
+### Verify the result
+
+**Verify → Checks** reads the exported raster pair again, verifies the file fingerprints, and compares grid alignment, mask agreement and block means. A modified file is flagged even if its average reflectance remains identical. A failed check disables the download until the files pass or you run a new estimate.
+
+**Verify → Reference** calculates MAE, RMSE, signed bias and coverage using pixels valid in all four bands. Use surface reflectance or embedded file scales by default. For integer reference data scaled by 10,000 with no metadata, select **Untagged DN ÷ 10,000**. Supply correctly masked data acquired close to the original scene date. Matching grids alone cannot establish that the scene is independent or temporally comparable.
+
+The comparison adds per-band statistics to `run.json` and a georeferenced mean absolute error raster named `reference_error.tif` to the ZIP. The reference image itself stays out of the ZIP. A new successful comparison replaces the previous one for that run.
+
+```python
+checks = m.verify()
+comparison = m.verify("independent_reference.tif")
+print(comparison["reference"])
+```
 
 ### Interpret an export
 

@@ -68,7 +68,9 @@ def super_resolution(
     return m
 
 
-Map = super_resolution
+def Map(center=(20.0, 0.0), zoom=2, **kwargs):
+    """Open the compact world map. Pass a (latitude, longitude) centre and zoom to start locally."""
+    return super_resolution(center=center, zoom=zoom, **kwargs)
 
 
 def sharpen(image, output=None, model=None, *, method="cpu", seed=42, encoding="auto", progress=None):

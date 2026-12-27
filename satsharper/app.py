@@ -3,9 +3,9 @@
 import datetime, json, os, time, zipfile
 from html import escape
 from pathlib import Path
-from tempfile import mkdtemp
+from tempfile import mkdtemp, TemporaryDirectory
 from urllib.parse import quote
-from .validation import reduced_resolution
+from .validation import reduced_resolution, validate_reference
 
 import ipyleaflet as L
 import ipywidgets as W
@@ -21,6 +21,10 @@ BLUE, RED, GREEN, GREY, ORANGE, YELLOW = "#17638A", "#C92A2A", "#007465", "#5F6B
 SLIDER, LOW, HIGH, HIDE = "Slider", "10 m", "2.5 m", "Hide"
 ESRI = "https://server.arcgisonline.com/ArcGIS/rest/services/{}/MapServer/tile/{{z}}/{{y}}/{{x}}"
 BASEMAPS = {
+    "Topo": (
+        ESRI.format("World_Topo_Map"),
+        "Tiles &copy; Esri, HERE, Garmin, OpenStreetMap contributors, and the GIS User Community",
+    ),
     "Satellite": (
         ESRI.format("World_Imagery"),
         "Tiles &copy; Esri, Maxar, Earthstar Geographics, and the GIS User Community",
@@ -73,7 +77,73 @@ CSS = """<style>
 .satsharper-map .leaflet-widgetcontrol:has(.satsharper) {border:0;box-shadow:none;background:transparent;}
 .satsharper-map .leaflet-bar {border-radius:8px;overflow:hidden}
 .satsharper-map .leaflet-container {font-family:system-ui,sans-serif;background:#dce7e9;}
+/* Each side owns a label which follows the actual Leaflet divider. */
+.satsharper-map .leaflet-sbs-divider::before,.satsharper-map .leaflet-sbs-divider::after {
+  position:absolute;top:calc(50% - 91px);pointer-events:none;white-space:nowrap;
+  padding:7px 12px;border-radius:6px;background:rgba(13,32,43,.92);color:#fff;
+  font:600 13px/18px system-ui,sans-serif;box-shadow:0 1px 6px #04182640;
+}
+.satsharper-map .leaflet-sbs-divider::before {content:"Before  ·  10 m";right:15px;}
+.satsharper-map .leaflet-sbs-divider::after {content:"After  ·  2.5 m estimate";left:15px;}
+.satsharper-map .leaflet-container {container-type:inline-size;}
+.satsharper-map .leaflet-control .ss-icon {
+  min-width:40px;color:#23363d !important;background-color:#fff !important;
+  border:1px solid #15293218;border-radius:5px;box-shadow:0 1px 5px #15293236;
+  padding:0 !important;background-repeat:no-repeat!important;background-position:center!important;
+  background-size:21px 21px!important;font-size:0!important;
+}
+.satsharper-map .ss-icon:hover,.satsharper-map .ss-icon.ss-active {background-color:#dbf1ee !important;}
+.satsharper-map .ss-icon:focus-visible {outline:2px solid #097c77;outline-offset:-3px;}
+.satsharper-map .ss-tools {overflow:visible!important;}
+.satsharper-map .ss-popover {padding:10px;max-width:min(78vw,306px);border-radius:9px;}
+.satsharper-map .ss-title {font-size:15px;font-weight:700;color:#102f41;padding:4px 1px 7px;}
+.satsharper-map .ss-metric {display:flex;justify-content:space-between;gap:8px;align-items:baseline;
+  border-bottom:1px solid #e4ecee;padding:4px 0;font-variant-numeric:tabular-nums;font-size:12px;}
+.satsharper-map .ss-metric b {color:#103b48;}
+.satsharper-map .ss-note {padding:6px 0 1px;color:#475867;font-size:12px;}
+.satsharper-map .satsharper .widget-upload {border-radius:6px;}
+.satsharper-map .ss-popover .widget-html {width:100%;margin:2px 0;}
+.satsharper-map .ss-popover .widget-hbox {max-width:100%;}
+.satsharper-map .leaflet-top .leaflet-control {margin-top:12px;}
+.satsharper-map .leaflet-bar {border:none;box-shadow:0 1px 6px #071c2838;border-radius:5px;}
+.satsharper-map .leaflet-bar a {height:34px;width:34px;line-height:34px;}
+.satsharper-map .leaflet-control-zoom a {line-height:34px;}
+@container (max-width:550px) {
+  .satsharper-map .leaflet-sbs-divider::before {content:"Before";right:9px;}
+  .satsharper-map .leaflet-sbs-divider::after {content:"After";left:9px;}
+  .satsharper-map .ss-popover {max-width:calc(100cqw - 80px);}
+  .satsharper-map .ss-compare {max-width:calc(100cqw - 22px)!important;}
+}
 </style>"""
+
+# Embedded line icons keep controls legible when notebook hosts omit Font Awesome.
+_ICONS = {
+    "search": '<circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 5 5"/>',
+    "layers": '<path d="M12 3 2 9l10 6 10-6-10-6Zm-10 10 10 6 10-6M2 17l10 6 10-6"/>',
+    "tools": '<path d="M14 6a6 6 0 0 0-8-3l4 4-3 3-4-4a6 6 0 0 0 8 8l7 7a2 2 0 0 0 3-3l-7-7a6 6 0 0 0 0-5Z"/>',
+}
+
+
+def _icon(name, tip):
+    button = _button(tip, "ss-icon", "", "42px", tip)
+    button.layout.height = "42px"
+    button.layout.margin = "0 0 0 0"
+    button.add_class("ss-" + name + "-icon")
+    return button
+
+
+def _css_icons():
+    rules = []
+    for name, path in _ICONS.items():
+        svg = f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#25383d" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">{path}</svg>'
+        rules.append(
+            ".satsharper-map .ss-"
+            + name
+            + "-icon {background-image:url('data:image/svg+xml,"
+            + quote(svg, safe="")
+            + "') !important;}"
+        )
+    return "<style>" + "".join(rules) + "</style>"
 
 
 def _button(text, kind="ss-plain", icon="", width="100%", tip=""):
@@ -127,6 +197,7 @@ class SatSharper(W.VBox):
         self.audit = {}
         self._bounds = None
         self._cache = {}
+        self._base_selected = False
         self.area, self.images, self.files = None, [], {}
         self._found, self._searched, self._now, self._own_name = [], "", None, None
         self._layers, self._split = {}, None
@@ -138,16 +209,18 @@ class SatSharper(W.VBox):
     def _build(self, center, zoom):
         full = W.Layout(width="100%")
         name = {"description_width": "72px"}
-        self._css = W.HTML(CSS, layout=W.Layout(height="0px", margin="0", overflow="hidden"))
+        self._css = W.HTML(CSS + _css_icons(), layout=W.Layout(height="0px", margin="0", overflow="hidden"))
         self.log_box = W.Output()
-        url, credit = BASEMAPS["Satellite"]
+        default_base = "Topo" if zoom < 10 else "Satellite"
+        url, credit = BASEMAPS[default_base]
         self.base = L.TileLayer(
             url=url, attribution=credit, name="Basemap", base=True, max_native_zoom=17, max_zoom=20
         )
         self.map = L.Map(
             center=center,
             zoom=zoom,
-            min_zoom=3,
+            min_zoom=2,
+            zoom_control=False,
             max_zoom=20,
             layers=[self.base],
             scroll_wheel_zoom=True,
@@ -164,7 +237,7 @@ class SatSharper(W.VBox):
             polyline={},
             circlemarker={},
             circle={},
-            marker={},
+            marker={"repeatMode": False},
             edit=False,
             remove=False,
         )
@@ -179,7 +252,7 @@ class SatSharper(W.VBox):
         self.search_go = _button("Find", "ss-blue", "", "54px", "Search")
         self.places = W.Dropdown(options=[], layout=W.Layout(width="100%", display="none"))
         # 1 area
-        self.up_area = W.FileUpload(accept=ACCEPT, multiple=True, description="Upload my area", layout=full)
+        self.up_area = W.FileUpload(accept=ACCEPT, multiple=True, description="Upload boundary", layout=full)
         self.up_area.add_class("ss-plain")
         self.lat = W.FloatText(center[0], description="Latitude", style=name, layout=full)
         self.lon = W.FloatText(center[1], description="Longitude", style=name, layout=full)
@@ -209,8 +282,6 @@ class SatSharper(W.VBox):
             self.km,
             row(self.here, self.use),
             self.auto,
-            self.up_area,
-            W.HTML(f"<small title='{HELP}'>GeoJSON, KML, GeoPackage or a full shapefile</small>"),
         ]
         today = datetime.date.today()
         self.d0 = W.DatePicker(
@@ -231,7 +302,7 @@ class SatSharper(W.VBox):
             self.pick,
         ]
         self.basemap = W.ToggleButtons(
-            options=list(BASEMAPS), value="Satellite", style={"button_width": "110px"}
+            options=list(BASEMAPS), value=default_base, style={"button_width": "85px"}
         )
         self.opacity = W.FloatSlider(
             value=1,
@@ -277,8 +348,6 @@ class SatSharper(W.VBox):
         )
         self.hint = W.HTML(layout=W.Layout(margin="0px 3px"))
         more = [
-            self.basemap,
-            self.opacity,
             self.proxy,
             self.unc,
             W.HTML(
@@ -295,8 +364,11 @@ class SatSharper(W.VBox):
         ]
         self._sections = {}
         body = [
-            row(self.search_box, self.search_go),
-            self.places,
+            W.HTML(
+                f'<div class="ss-title">SatSharper <small style="float:right;color:#54717e">{__version__}</small></div>'
+            ),
+            self.up_area,
+            W.HTML(f"<small title='{HELP}'>GeoPackage · GeoJSON · GeoParquet · ZIP</small>"),
             row(self.fit, self.inspect_button, self.reset),
             self.summary,
         ]
@@ -304,7 +376,7 @@ class SatSharper(W.VBox):
             ("area", "Area of interest", area),
             ("image", "Sentinel-2 scenes", image),
             ("upload", "Local GeoTIFF", upload),
-            ("more", "Layers and checks", more),
+            ("more", "Reconstruction checks", more),
         ):
             head, box = (
                 _button(title, "ss-head", "chevron-right"),
@@ -323,12 +395,90 @@ class SatSharper(W.VBox):
             body + [self.method, self.hint, self.go, self.bar, self.msg],
             layout=W.Layout(width="292px", max_width="76vw", max_height="562px", overflow="hidden auto"),
         )
-        self.fold = _button(
-            "SatSharper    /    " + __version__, "ss-top", "chevron-down", "100%", "Open or close this panel"
+        self._body.add_class("satsharper").add_class("ss-popover")
+        self._body.layout.max_height = "535px"
+        self.fold = _icon("tools", "SatSharper tools and boundary upload")
+        self.layer_button = _icon("layers", "Layers and opacity")
+        self.search_button = _icon("search", "Search for a place or coordinates")
+        self.search_form = W.VBox(
+            [row(self.search_box, self.search_go), self.places],
+            layout=W.Layout(width="270px", display="none", margin="0 0 0 6px"),
         )
-        self.panel = W.VBox([self.fold, self._body], layout=W.Layout(padding="6px"))
-        self.panel.add_class("satsharper")
+        self.search_form.add_class("satsharper").add_class("ss-popover")
+        self.search_control = W.HBox(
+            [self.search_button, self.search_form],
+            layout=W.Layout(align_items="flex-start", overflow="visible"),
+        )
+        self.boundary_toggle = W.Checkbox(value=True, description="Show boundary", indent=False, layout=full)
+        self.layer_box = W.VBox(
+            [
+                W.HTML('<div class="ss-title">Map layers</div>'),
+                self.basemap,
+                self.opacity,
+                self.boundary_toggle,
+                W.HTML(
+                    '<div class="ss-note">Opacity applies to the Sentinel-2 preview. Use Hide for a clear view of the basemap.</div>'
+                ),
+            ],
+            layout=W.Layout(width="292px", display="none"),
+        )
+        self.layer_box.add_class("satsharper").add_class("ss-popover")
+        self.layer_button.layout.margin = "0 9px 0 0"
+        actions = W.HBox(
+            [self.layer_button, self.fold], layout=W.Layout(overflow="visible", margin="0 0 8px 0")
+        )
+        self.verify_button = _button(
+            "Verify", "ss-go", "", "80px", "Check the exported files and compare a reference"
+        )
+        self.recheck = _button("Recheck saved files", "ss-plain", "refresh")
+        self.reference_upload = W.FileUpload(
+            accept=".tif,.tiff", multiple=False, description="Compare reference GeoTIFF", layout=full
+        )
+        self.reference_upload.add_class("ss-blue")
+        self.reference_units = W.Dropdown(
+            options=[("Metadata / reflectance", 1.0), ("Untagged DN ÷ 10,000", 0.0001)],
+            value=1.0,
+            description="Values",
+            style=name,
+            layout=full,
+        )
+        self.quality = W.HTML()
+        self.reference_result = W.HTML()
+        self.close_review = _button("Close", "ss-plain", "", "62px")
+        self.review_tab = W.ToggleButtons(options=["Checks", "Reference"], style={"button_width": "129px"})
+        self.check_summary = W.VBox([self.quality, self.recheck])
+        self.reference_panel = W.VBox(
+            [
+                W.HTML(
+                    '<div class="ss-note">Upload an independent 2.5 m RGB + NIR reflectance image. It must match the estimate’s CRS, extent, pixel alignment and band order.</div>'
+                ),
+                self.reference_units,
+                self.reference_upload,
+                self.reference_result,
+            ],
+            layout=W.Layout(display="none"),
+        )
+        self.review_tab.observe(self._review_tab_changed, "value")
+        self.review_box = W.VBox(
+            [
+                row(
+                    W.HTML('<div class="ss-title">Image verification</div>', layout=W.Layout(width="180px")),
+                    self.close_review,
+                ),
+                self.review_tab,
+                self.check_summary,
+                self.reference_panel,
+            ],
+            layout=W.Layout(width="292px", display="none", max_height="535px", overflow="hidden auto"),
+        )
+        self.review_box.add_class("satsharper").add_class("ss-popover")
+        self.panel = W.VBox(
+            [actions, self._body, self.layer_box, self.review_box],
+            layout=W.Layout(align_items="flex-end", overflow="visible"),
+        )
+        self.panel.add_class("ss-tools")
         self.open_section(None)
+        self.open_panel(False)
         self._method_change()
         self._say("Draw a rectangle on the map to find a scene, or open a local GeoTIFF.")
 
@@ -337,25 +487,43 @@ class SatSharper(W.VBox):
         self.view_msg = W.HTML()
         self.save = _button("Download", "ss-blue", "download", "110px")
         _show(self.save, False)
+        _show(self.verify_button, False)
         self.compare_box = W.VBox(
             [
                 self.view_msg,
                 self.readout,
-                W.HBox([self.view, self.save], layout=W.Layout(align_items="center", flex_flow="row wrap")),
+                self.view,
+                W.HBox(
+                    [self.verify_button, self.save],
+                    layout=W.Layout(align_items="center", justify_content="space-between", width="100%"),
+                ),
             ],
             layout=W.Layout(padding="6px 8px", display="none", max_width="min(86vw,410px)"),
         )
-        self.compare_box.add_class("satsharper")
+        self.compare_box.add_class("satsharper").add_class("ss-compare")
+        self.verify_button.layout.width = "48%"
+        self.save.layout.width = "50%"
 
         for c in (
-            self.draw,
+            L.WidgetControl(widget=self.search_control, position="topleft", transparent_bg=True),
+            L.ZoomControl(position="topleft"),
             L.FullScreenControl(position="topleft"),
-            L.WidgetControl(widget=self.panel, position="topright"),
-            L.WidgetControl(widget=self.compare_box, position="bottomleft"),
+            self.draw,
+            L.WidgetControl(widget=self.panel, position="topright", transparent_bg=True),
+            L.WidgetControl(widget=self.compare_box, position="bottomleft", transparent_bg=True),
             L.ScaleControl(position="bottomright", imperial=False, max_width=105),
         ):
             self.map.add(c)
 
+        self.search_button.on_click(lambda _: self._toggle_search())
+        self.layer_button.on_click(
+            lambda _: self._pane("layers" if self.layer_box.layout.display == "none" else None)
+        )
+        self.boundary_toggle.observe(lambda c: self._boundary_visible(c["new"]), "value")
+        self.verify_button.on_click(lambda _: self._review())
+        self.recheck.on_click(lambda _: self._review())
+        self.close_review.on_click(lambda _: self._pane(None))
+        self.reference_upload.observe(self._reference_changed, "value")
         self.reset.on_click(lambda _: self.clear())
         self.here.on_click(lambda _: self._centre())
         self.fit.on_click(self._safe(self.fit, self.fit_area))
@@ -414,9 +582,40 @@ class SatSharper(W.VBox):
 
     def open_panel(self, yes=True):
         """Open or close the panel on the map."""
-        _show(self._body, yes)
-        self.fold.icon = "chevron-down" if yes else "chevron-left"
-        self.fold.layout.width = "100%" if yes else "178px"
+        self._pane("tools" if yes else None)
+
+    def _pane(self, name):
+        for key, pane, button in (
+            ("tools", self._body, self.fold),
+            ("layers", self.layer_box, self.layer_button),
+            ("review", self.review_box, None),
+        ):
+            _show(pane, key == name)
+            if button is not None:
+                (button.add_class if key == name else button.remove_class)("ss-active")
+        if name is not None:
+            self._toggle_search(False)
+
+    def _toggle_search(self, yes=None):
+        if yes is None:
+            yes = self.search_form.layout.display == "none"
+        if yes:
+            self._pane(None)
+        _show(self.search_form, yes)
+        (self.search_button.add_class if yes else self.search_button.remove_class)("ss-active")
+
+    def _boundary_visible(self, yes):
+        layer = self._layers.get("area")
+        if layer is not None:
+            slider = self._split is not None
+            if slider:
+                self._no_slider()
+            if yes and layer not in self.map.layers:
+                self.map.add(layer)
+            elif not yes and layer in self.map.layers:
+                self.map.remove(layer)
+            if slider:
+                self._look(SLIDER)
 
     def open_section(self, name=None):
         """Open one part of the panel: "area", "image", "more", or None to close all."""
@@ -499,6 +698,7 @@ class SatSharper(W.VBox):
         self._say("Draw an area or open a GeoTIFF.")
 
     def _on_basemap(self, change):
+        self._base_selected = True
         self.base.url, self.base.attribution = BASEMAPS[change["new"]]
 
     # ---------------- layers ----------------
@@ -536,9 +736,9 @@ class SatSharper(W.VBox):
             self._split = L.SplitMapControl(left_layer=low, right_layer=high)
             self.map.add(self._split)
         self.view_msg.value = {
-            SLIDER: "<b>10 m source</b> &nbsp; · &nbsp; Drag to compare &nbsp; · &nbsp; <b>2.5 m estimate</b>",
-            LOW: "<b>Original · 10 m</b> &nbsp; RGB preview",
-            HIGH: "<b>2.5 m grid</b> · Estimated detail",
+            SLIDER: "<b>Before</b> · 10 m &nbsp; | &nbsp; <b>After</b> · 2.5 m estimate",
+            LOW: "<b>Before</b> · Original 10 m",
+            HIGH: "<b>After</b> · Estimated 2.5 m grid",
             HIDE: "The image is hidden.",
         }[what]
 
@@ -573,10 +773,14 @@ class SatSharper(W.VBox):
         _show(self.summary, False)
         _show(self.compare_box, False)
         _show(self.save, False)
+        self._reset_review()
 
     def _show_original(self, lr, crs, t, info, stamp, title):
         """Put the real 10 m image on the map, exactly at its place."""
         self._clear_images()
+        self.open_panel(True)
+        if not self._base_selected:
+            self.basemap.value = "Satellite"
         self._now = dict(lr=lr, crs=crs, t=t, info=info, stamp=stamp, title=title, look=core.stretch_of(lr))
         box = self._overlay(LOW, lr, crs, t, False)
         self._bounds = (*box[0], *box[1])
@@ -631,6 +835,8 @@ class SatSharper(W.VBox):
         if slider:
             self._look(SLIDER)
         self.open_section("area")
+        if len(self._found) <= 1:
+            self.open_panel(True)
         self._say(f"&#10004; {escape(name)}<br>Now draw a box, or press <b>Load box</b>.", GREEN)
 
     # ---------------- area ----------------
@@ -690,6 +896,7 @@ class SatSharper(W.VBox):
 
     def _draw_area(self, data):
         self.draw.clear()
+        self.boundary_toggle.value = True
         self._put(
             "area",
             L.GeoJSON(
@@ -703,16 +910,28 @@ class SatSharper(W.VBox):
     def _on_area_file(self):
         files = _uploaded(self.up_area)
         if files:
+            self.open_panel(True)
             self._say("Reading your file...", GREY)
-            self.add_vector(files)
-            if self.area and self.auto.value:
-                self._find()
+            try:
+                self.add_vector(files)
+                if self.area and self.auto.value:
+                    self._find()
+                else:
+                    self.open_section("image" if self.area else "area")
+            finally:
+                self.up_area.value = ()
 
     def _on_draw(self, control=None, action=None, geo_json=None, **_):
         g = geo_json[0] if isinstance(geo_json, list) and geo_json else geo_json
         if action in ("created", "create") and g:
 
             def work():
+                self.open_panel(True)
+                if g["geometry"]["type"] == "Point":
+                    lo, la = g["geometry"]["coordinates"][:2]
+                    self.draw.clear()
+                    self._go_to((f"{la:.5f}, {lo:.5f}", la, lo, None))
+                    return
                 self._draw_area(
                     {"type": "Feature", "properties": {}, "geometry": g["geometry"]}
                 )  # only one area at a time
@@ -826,6 +1045,7 @@ class SatSharper(W.VBox):
         self.view.options = [LOW, HIDE]
         self.compare(LOW)
         _show(self.save, False)
+        self._reset_review()
         try:
             return self._process(
                 self.unc.value if uncertainty is None else uncertainty,
@@ -912,6 +1132,7 @@ class SatSharper(W.VBox):
         audit = {
             "source_and_method": info,
             "checks": checks,
+            "export_sha256": {key: self._fingerprint(files[key]) for key in ("original", "sharp")},
             "reduced_resolution": proxy,
             "transform_10m": list(t)[:6],
             "transform_2_5m": list(t4)[:6],
@@ -929,6 +1150,7 @@ class SatSharper(W.VBox):
         self.view.options = [SLIDER, LOW, HIGH, HIDE]
         self.compare(SLIDER)
         _show(self.save, True)
+        _show(self.verify_button, True)
         self.look_at(*box[0], *box[1], closer=16)
         self.open_section(None)
         stats = ""
@@ -942,6 +1164,168 @@ class SatSharper(W.VBox):
         )
         self.open_panel(False)
         return self.files
+
+    def _review_tab_changed(self, change):
+        _show(self.check_summary, change["new"] == "Checks")
+        _show(self.reference_panel, change["new"] == "Reference")
+
+    def _reset_review(self):
+        """Ensure no verification state is shared between images."""
+        _show(self.verify_button, False)
+        if self.review_box.layout.display != "none":
+            self.open_panel(False)
+        self.reference_upload.value = ()
+        self.save.disabled = False
+        self.reference_result.value = ""
+        self.quality.value = ""
+        self.reference_units.value = 1.0
+        self.review_tab.value = "Checks"
+
+    @staticmethod
+    def _metric(label, value):
+        return f'<div class="ss-metric"><span>{escape(label)}</span><b>{escape(str(value))}</b></div>'
+
+    def _render_checks(self, c):
+        passed = c["passed"]
+        title = "Consistency checks passed" if passed else "Consistency checks failed"
+        color = GREEN if passed else RED
+        shift = c["corner_shift_m"]
+        body = f'<div class="ss-stat" style="color:{color};border-color:{color}"><b>{title}</b></div>'
+        body += self._metric("Exported files", "Unchanged" if c["unchanged"] else "Changed")
+        body += self._metric("Grid alignment", "Matched" if c["grid_aligned"] else "Mismatch")
+        body += self._metric("Corner shift", f"{shift:.3f} m" if shift is not None else "CRS mismatch")
+        body += self._metric("Mask mismatches", f"{c['mask_mismatches']:,}")
+        body += self._metric("Valid 10 m pixels", f"{c['valid_pixels']:,}")
+        body += self._metric("Maximum block error", f"{c['max_error']:.7f}")
+        proxy = self.audit["reduced_resolution"]
+        if passed and proxy["status"] == "ok":
+            body += '<div class="ss-note"><b>40 m → 10 m test</b> · reflectance RMSE</div>'
+            for k, label in (
+                ("nearest", "Nearest neighbour"),
+                ("bicubic", "Bicubic"),
+                ("estimate", "Selected method"),
+            ):
+                body += self._metric(label, f"{proxy[k]['rmse']:.5f}")
+        body += '<div class="ss-note">Block means are constrained by design. Open Reference to test fine detail against independent imagery.</div>'
+        self.quality.value = body
+        self.reference_upload.disabled = not passed
+        self.save.disabled = not passed
+
+    @staticmethod
+    def _fingerprint(path):
+        # Detect a different export even if its 4 × 4 block means are identical.
+        from hashlib import sha256
+
+        digest = sha256()
+        with open(path, "rb") as src:
+            for block in iter(lambda: src.read(1024 * 1024), b""):
+                digest.update(block)
+        return digest.hexdigest()
+
+    def verify(self, reference=None, *, reference_scale=1.0):
+        """Recheck the two saved GeoTIFFs and optionally score a matching reference.
+
+        A reference can be a path or GeoTIFF bytes. Its pixels are never included
+        in the ZIP. A successful comparison adds a JSON report and error raster.
+        """
+        if not self.files:
+            raise ValueError("Create a 2.5 m estimate first.")
+        self._pane("review")
+        self.quality.value = "Checking saved files…"
+        self.reference_result.value = ""
+        self.save.disabled = True
+        self.reference_upload.disabled = True
+        low, high = self.files["original"], self.files["sharp"]
+        self.review_tab.value = "Reference" if reference is not None else "Checks"
+        checks = core.check(low, high)
+        checks["unchanged"] = all(
+            self._fingerprint(self.files[k]) == expected for k, expected in self.audit["export_sha256"].items()
+        )
+        checks["passed"] = checks["passed"] and checks["unchanged"]
+        if not checks["passed"]:
+            self.review_tab.value = "Checks"
+        self._render_checks(checks)
+        if not checks["passed"] or reference is None:
+            if checks["passed"] and "reference" in self.audit:
+                self._show_scores(self.audit["reference"])
+            return {
+                "checks": checks,
+                **(
+                    {"reference": self.audit["reference"]}
+                    if checks["passed"] and "reference" in self.audit
+                    else {}
+                ),
+            }
+        if isinstance(reference, (bytes, bytearray, memoryview)):
+            name = "Uploaded GeoTIFF"
+        else:
+            name = Path(reference).name
+        folder = Path(high).parent
+        with TemporaryDirectory(dir=folder) as tmp:
+            staging = Path(tmp)
+            if not isinstance(reference, (str, os.PathLike)):
+                ref = staging / "reference.tif"
+                ref.write_bytes(reference)
+            else:
+                ref = Path(reference)
+            error = staging / "reference_error.tif"
+            scores = validate_reference(high, ref, reference_scale=reference_scale, error_map=error)
+            record = {
+                **scores,
+                "sha256": self._fingerprint(ref),
+                "source": name,
+                "reference_scale": reference_scale,
+                "units": "reflectance",
+                "bias_convention": "estimate minus reference",
+                "note": "User-supplied reference. Confirm independence, band order, dates and registration.",
+            }
+            audit = {**self.audit, "checks": checks, "reference": record}
+            manifest = staging / "run.json"
+            manifest.write_text(json.dumps(audit, indent=2, allow_nan=False), encoding="utf-8")
+            bundle = staging / "updated.zip"
+            with zipfile.ZipFile(bundle, "w", zipfile.ZIP_STORED) as z:
+                for key, path in self.files.items():
+                    if key not in ("zip", "manifest", "error_map"):
+                        z.write(path, Path(path).name)
+                z.write(manifest, manifest.name)
+                z.write(error, error.name)
+            error.replace(folder / error.name)
+            manifest.replace(self.files["manifest"])
+            bundle.replace(self.files["zip"])
+        self.audit = audit
+        self.files["error_map"] = str(folder / error.name)
+        self._show_scores(record)
+        return {"checks": checks, "reference": record}
+
+    def _show_scores(self, scores):
+        body = '<div class="ss-stat"><b>Reference comparison</b><br>Reflectance errors · lower is better</div>'
+        body += self._metric("Common valid area", f"{scores['common_fraction']:.1%}")
+        for k in ("mae", "rmse", "bias"):
+            body += self._metric(k.upper(), f"{scores[k]:.6f}")
+        body += '<div class="ss-note">Per-band RMSE and a spatial error map are included in the ZIP. Confirm that the reference is independent.</div>'
+        self.reference_result.value = body
+
+    def _review(self):
+        try:
+            self.verify()
+        except (ValueError, OSError, core.rasterio.errors.RasterioError) as exc:
+            self.quality.value = f'<div style="color:{RED}">Unable to verify. {escape(str(exc))}</div>'
+
+    def _reference_changed(self, change):
+        if not change["new"]:
+            return
+        try:
+            item = change["new"][0]
+            self.verify(item["content"], reference_scale=self.reference_units.value)
+        except (ValueError, OSError, core.rasterio.errors.RasterioError) as exc:
+            if self.save.disabled:
+                self.review_tab.value = "Checks"
+                self.quality.value = f'<div style="color:{RED}">Unable to verify. {escape(str(exc))}</div>'
+            else:
+                previous = " Previously saved results are unchanged." if "reference" in self.audit else ""
+                self.reference_result.value = f'<div style="color:{RED}">{escape(str(exc))}{previous}</div>'
+        finally:
+            self.reference_upload.value = ()
 
     def download(self):
         """Download in Colab or show a local Jupyter file link."""

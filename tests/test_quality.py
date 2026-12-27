@@ -226,3 +226,114 @@ def test_model_overlap_and_rng():
         ss.super_resolve(x, lambda a: a)
     with pytest.raises(ValueError, match="non-finite"):
         ss.super_resolve(x, lambda a: model(a) * float("nan"))
+
+
+def _upload(widget, path):
+    """Exercise the actual ipywidgets upload observer with a browser-style payload."""
+    import datetime
+
+    file = path.read_bytes()
+    widget.value = (
+        {
+            "name": path.name,
+            "content": memoryview(file),
+            "size": len(file),
+            "type": "application/octet-stream",
+            "last_modified": datetime.datetime.now(datetime.timezone.utc),
+        },
+    )
+
+
+@pytest.mark.parametrize("suffix", ["gpkg", "geojson", "parquet", "geoparquet", "pq"])
+def test_vector_uploads(tmp_path, suffix):
+    import geopandas as gpd
+
+    m = ss.Map(folder=tmp_path)
+    assert m._body.layout.display == "none" and m.map.zoom == 2
+    m.fold.click()
+    assert m._body.layout.display == ""
+    m.auto.value = False
+    poly = Polygon(coords(1, 1, 30, 30), [coords(9, 10, 12, 16)])
+    data = gpd.GeoDataFrame({"id": [1]}, geometry=[poly], crs=4326)
+    path = tmp_path / f"study.{suffix}"
+    assert "." + suffix in m.up_area.accept.split(",")
+    if suffix == "geojson":
+        data.to_file(path, driver="GeoJSON")
+    elif suffix == "gpkg":
+        data.to_crs(CRS).to_file(path, driver="GPKG")
+    else:
+        data.to_crs(CRS).to_parquet(path)
+    _upload(m.up_area, path)
+    assert m.area and m.area["type"] == "Polygon", m.msg.value
+    assert len(m.area["coordinates"]) == 2
+    np.testing.assert_allclose(core.bounds_of(m.area), poly.bounds, atol=1e-6)
+    m.layer_button.click()
+    assert m.layer_box.layout.display == ""
+    m.boundary_toggle.value = False
+    assert m._layers["area"] not in m.map.layers
+    m.boundary_toggle.value = True
+    assert m._layers["area"] in m.map.layers
+    m.clear()
+    assert not m.files and m.area is None
+    _upload(m.up_area, path)
+    assert m.area and not m.up_area.value
+
+
+def test_review_and_reference_upload(tmp_path):
+    import zipfile
+
+    src = raster(tmp_path / "source.tif", np.full((4, 12, 16), 1250, "uint16"))
+    ref = raster(tmp_path / "independent.tif", np.full((4, 48, 64), 0.25, "float32"), T * Affine.scale(0.25))
+    m = ss.Map(folder=tmp_path)
+    m.use_image(src)
+    m.run()
+    assert "Before" in m.view_msg.value and "After" in m.view_msg.value
+    m.verify_button.click()
+    assert "Consistency checks passed" in m.quality.value
+    assert m.review_box.layout.display == "" and m.review_tab.value == "Checks"
+    m.review_tab.value = "Reference"
+    _upload(m.reference_upload, Path(m.files["sharp"]))
+    assert "independent reference" in m.reference_result.value and "reference" not in m.audit
+    _upload(m.reference_upload, ref)
+    assert "Reference comparison" in m.reference_result.value
+    assert m.audit["reference"]["rmse"] == pytest.approx(0.125)
+    with zipfile.ZipFile(m.files["zip"]) as z:
+        assert "reference_error.tif" in z.namelist() and ref.name not in z.namelist()
+        assert json.loads(z.read("run.json"))["reference"]["pixels"] == 48 * 64
+    with rasterio.open(m.files["error_map"]) as err:
+        assert err.read(1).mean() == pytest.approx(0.125) and err.crs.to_string() == CRS
+    m.close_review.click()
+    assert m.review_box.layout.display == "none"
+    m.use_image(src)
+    assert not m.audit and not m.reference_result.value and m.verify_button.layout.display == "none"
+
+
+def test_review_detects_edit_with_same_means(tmp_path):
+    src = raster(tmp_path / "source.tif", np.full((4, 16, 18), 1250, "uint16"))
+    m = ss.Map(folder=tmp_path)
+    m.use_image(src)
+    m.run(validate=False)
+    with rasterio.open(m.files["sharp"], "r+") as ds:
+        a = ds.read()
+        a[0, 0, 0] += 5
+        a[0, 0, 1] -= 5
+        ds.write(a)
+    assert ss.check(src, m.files["sharp"])["passed"]
+    assert not m.verify()["checks"]["passed"]
+    assert m.save.disabled and "Changed" in m.quality.value
+    m.clear()
+    assert not m.save.disabled
+
+
+def test_map_controls(tmp_path):
+    m = ss.Map(folder=tmp_path)
+    m.search_button.click()
+    assert m.search_form.layout.display == ""
+    m.layer_button.click()
+    assert m.layer_box.layout.display == "" and m.search_form.layout.display == "none"
+    m.basemap.value = "Streets"
+    m._on_draw(action="created", geo_json={"geometry": {"type": "Point", "coordinates": [74.295, 31.505]}})
+    assert (m.lat.value, m.lon.value) == (31.505, 74.295)
+    assert m._body.layout.display == ""
+    m.clear()
+    assert m._layers == {}

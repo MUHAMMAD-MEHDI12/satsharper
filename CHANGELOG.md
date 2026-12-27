@@ -1,5 +1,12 @@
 # Changes
 
+## 0.4.0
+
+- Added a compact world map with search, drawing, layers and tools. Existing local centres and the super_resolution entry point remain available.
+- Added moving Before and After labels, and labeled the paired PNG.
+- Made boundary upload directly available from the wrench. GeoPackage, GeoJSON and GeoParquet work with the standard installation.
+- Added Verify for rechecking the GeoTIFFs and detecting edited exports. The Reference tab accepts a matching independent raster and saves error statistics and an error map with the download.
+
 ## 0.3.0
 - CPU interpolation now runs without Torch. OpenSR is opt-in with the ai extra on Python 3.12+.
 - Added Map, inspection, opacity, scene caching, progress, local value encodings and ZIP manifests.

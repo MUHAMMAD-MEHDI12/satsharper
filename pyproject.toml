@@ -14,11 +14,13 @@ authors = [{ name = "Muhammad Mehdi" }]
 keywords = ["sentinel-2", "super-resolution", "remote sensing", "geoai", "gis"]
 dependencies = [
     "numpy", "rasterio>=1.4", "geopandas>=1.0", "pyogrio", "shapely>=2.0", "pandas",
-    "ipyleaflet>=0.17", "ipywidgets>=7.6", "matplotlib>=3.8", "pillow", "requests",
-    "opensr-model==1.2.3", "omegaconf>=2.3",
+    "ipyleaflet>=0.19", "ipywidgets>=8", "matplotlib>=3.8", "pillow>=10", "requests",
+    "defusedxml>=0.7", "fsspec[http]>=2024.6",
 ]
 
 [project.optional-dependencies]
+ai = ["opensr-model==1.2.3", "omegaconf>=2.3"]
+parquet = ["pyarrow>=12"]
 earthengine = ["earthengine-api"]
 test = ["pytest"]
 

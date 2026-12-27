@@ -6,7 +6,6 @@ import geopandas as gpd
 import numpy as np
 import pytest
 import rasterio
-import torch
 from rasterio.transform import Affine
 from rasterio.warp import transform_bounds
 from shapely.geometry import LineString, Point, Polygon
@@ -15,7 +14,10 @@ import satsharper
 from satsharper import core, vector
 
 AREA = Polygon([(74.53, 36.39), (74.57, 36.39), (74.56, 36.41), (74.53, 36.41)])
-MODEL = lambda x: torch.nn.functional.interpolate(x, scale_factor=4, mode="bicubic") * 1.05       # wrong brightness on purpose
+def MODEL(x):
+    """Deliberately perturb brightness to test correction."""
+    import torch
+    return torch.nn.functional.interpolate(x, scale_factor=4, mode="bicubic") * 1.05
 
 
 class Source:
@@ -33,8 +35,8 @@ class Source:
         return a, rasterio.crs.CRS.from_epsg(32643), t
 
 
-def tool(folder):
-    return satsharper.super_resolution(source=Source(), model=MODEL, folder=str(folder))
+def tool(folder,model=None):
+    return satsharper.super_resolution(source=Source(), model=model, folder=str(folder))
 
 
 @pytest.fixture
@@ -75,13 +77,14 @@ def test_lines_points_and_mistakes(tmp_path, shapes):
 
 
 def test_place_and_values_are_kept(tmp_path):
-    m = tool(tmp_path)
+    pytest.importorskip("torch")
+    m = tool(tmp_path,MODEL)
     m.set_box(36.40, 74.55, 2)
     m.find_images("2026-08-01", "2026-09-30")
     m.run(uncertainty=True)
     c = satsharper.check(m.files["original"], m.files["sharp"])
     assert c["same_crs"] and c["corner_shift_m"] == 0 and c["pixel_high_m"] == 2.5 and c["max_error"] < 1e-3
-    assert set(zipfile.ZipFile(m.files["zip"]).namelist()) == {"original_10m.tif", "sharp_2_5m.tif", "check_report.txt", "before_after.png", "area.geojson", "ai_uncertainty_2_5m.tif"}
+    assert set(zipfile.ZipFile(m.files["zip"]).namelist()) == {"original_10m.tif", "sharp_2_5m.tif", "check_report.txt", "before_after.png", "area.geojson", "run.json", "ai_uncertainty_2_5m.tif"}
     seen = lambda: [n for n in ("10 m", "2.5 m") if n in m._layers and m._layers[n].visible]
     assert m.view.value == "Slider" and seen() == ["10 m", "2.5 m"] and m._split in m.map.controls
     for what in ("10 m", "2.5 m"):

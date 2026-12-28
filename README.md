@@ -1,6 +1,6 @@
 # GeoAstra
 
-Compare before-and-after disaster imagery and explore Sentinel-2 surface reflectance in Jupyter, VS Code or Colab. Inspect original 10 m pixels alongside a reconstruction on a 2.5 m grid.
+Compare before-and-after disaster imagery and explore Sentinel-2 surface reflectance in Jupyter, VS Code or Colab. Inspect original 10 m pixels alongside a 2.5 m estimate, or copy the original measurements to a 1 m grid.
 
 [![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/MUHAMMAD-MEHDI12/satsharper/blob/main/GeoAstra.ipynb)
 
@@ -31,7 +31,41 @@ Run the import cell in every new kernel. If you used `import GeoAstra as ga`, ca
 6. Select **Verify** to recheck the saved GeoTIFFs. Open **Reference** to upload a separate, aligned 2.5 m RGB-NIR GeoTIFF for a quantitative comparison.
 7. Select **Download** for a ZIP. Files also remain in `m.files`. **Reset** clears map state and the scene cache while keeping exports on disk.
 
+For a separate 1 m GeoTIFF, select **Export 1 m grid** in Tools after loading the 10 m image. You can keep both outputs for the same scene.
+
 The default map opens at world extent. To start in Lahore use `GeoAstra.Map(center=(31.505, 74.295), zoom=14)`.
+
+## Keep the 10 m measurements on a 1 m grid
+
+| Option in Tools | Result | What the check tells you |
+| --- | --- | --- |
+| **Create 2.5 m estimate** | Uses CPU interpolation or OpenSR to estimate a 4 × 4 block per original pixel | The grid, mask and block averages agree within tolerance. Independent imagery is needed to assess fine detail. |
+| **Export 1 m grid** | Copies each 10 m value into a 10 × 10 block using nearest neighbour | Each stored sample and mask matches the source. Ground detail remains at 10 m. |
+
+The 1 m option is useful when a GIS workflow needs a finer grid aligned to the original extent. Each group of 100 cells represents **one observation**. Do not count them as 100 independent samples or use the smaller cells to claim new buildings or more precise flood boundaries.
+
+```python
+# After loading an image on m, even if the 2.5 m slider is active
+grid = m.export_1m()
+print(grid)
+print(m.grid_1m_checks)
+```
+
+The map copies the calibrated, masked **10 m original**. It always starts from that image, including when you have already made a 2.5 m estimate. Your 2.5 m ZIP and slider remain available. The separate GeoTIFF path is in `m.grid_1m`. The button works in the background and supports **Stop**. In a notebook you can also use `m.export_1m(interactive=True)` followed by `await m.wait()`.
+
+To preserve raw file values, including valid zeros, supply the original GeoTIFF directly. This bypasses map calibration and masking.
+
+```python
+import GeoAstra
+
+path = GeoAstra.export_1m("scene_10m.tif")
+report = GeoAstra.verify_1m("scene_10m.tif", path)
+print(report["passed"], report["value_mismatches"], report["mask_mismatches"])
+```
+
+Use a north-up, 10 m raster in a projected CRS with metre units, up to 1,000 × 1,000 source pixels. Choose a fresh output name with `output=` if needed. The exporter reads back the staged file and checks every cell in tiles before saving. It also checks the CRS, extent, transform, band order, data types, units, scales, offsets and NoData. The output tags record both grid spacings and the method.
+
+Large outputs have 100 times as many cells. Read a subset with `GeoAstra.open_image(path, window=rasterio.windows.Window(0, 0, 500, 500))` after importing Rasterio.
 
 ## Disaster images, before and after
 

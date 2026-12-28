@@ -9,6 +9,7 @@ from ._version import __version__
 from .core import check, read_low_res, super_resolve
 from .events import find_events, find_events_async
 from .raster import Image, bands, image, open_image, show, to_numpy, _activate
+from .grid import export_1m, verify_1m
 from .vector import read_vector
 from .validation import reduced_resolution, validate_reference
 
@@ -114,6 +115,8 @@ __all__ = [
     "find_events",
     "find_events_async",
     "sharpen",
+    "export_1m",
+    "verify_1m",
     "read_vector",
     "super_resolve",
     "check",

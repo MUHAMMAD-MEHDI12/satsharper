@@ -1,5 +1,10 @@
 # Changes
 
+## 0.9.0
+
+- Added a separate, CPU-based 1 m grid export from 10 m data. It repeats each sample and mask 100 times without inferring finer spatial detail. The existing 2.5 m CPU and OpenSR modes remain available.
+- Added `GeoAstra.export_1m()`, `GeoAstra.verify_1m()` and `m.export_1m()`. The map button runs in the background. A full check of the saved values, masks and grid must pass before the file is published.
+
 ## 0.8.0
 
 - Added `GeoAstra.show()`, `image()`, `bands()`, `to_numpy()` and `open_image()`. Read and write georeferenced arrays, sample GeoPandas points and display layers in geemap and leafmap widgets.

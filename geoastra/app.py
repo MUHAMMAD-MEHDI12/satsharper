@@ -13,6 +13,7 @@ import numpy as np
 
 from . import core, raster
 from .jobs import Job
+from .grid import _export as _export_grid
 from ._version import __version__
 from .event_ui import EventPanel
 from .model import resolve
@@ -226,6 +227,7 @@ class GeoAstra(W.VBox):
         self.seed, self._initial_method = seed, method
         self._selecting = False
         self.audit = {}
+        self.grid_1m, self.grid_1m_checks = None, {}
         self._bounds = None
         self._cache = {}
         self._base_selected = False
@@ -293,7 +295,10 @@ class GeoAstra(W.VBox):
         self.search_go = _button("Find", "ss-blue", "", "54px", "Search")
         self.places = W.Dropdown(options=[], layout=W.Layout(width="100%", display="none"))
         # 1 area
-        self.up_area = W.FileUpload(accept=ACCEPT, multiple=True, description="Upload boundary", layout=full)
+        self.up_area = W.FileUpload(
+            accept=ACCEPT, multiple=True, description="Upload boundary",
+            layout=W.Layout(width="100%", height="32px", flex="0 0 auto"),
+        )
         self.up_area.add_class("ss-plain")
         self.lat = W.FloatText(center[0], description="Latitude", style=name, layout=full)
         self.lon = W.FloatText(center[1], description="Longitude", style=name, layout=full)
@@ -306,7 +311,7 @@ class GeoAstra(W.VBox):
             description="Inspect",
             icon="eyedropper",
             tooltip="Click the visible image to read all its bands",
-            layout=W.Layout(width="34%", height="32px", margin="2px 0"),
+            layout=W.Layout(width="92px", height="32px", margin="2px 0"),
         )
         self.inspect_button.add_class("ss-plain")
         self.readout = W.HTML(layout=W.Layout(display="none", margin="2px", width="auto"))
@@ -431,10 +436,15 @@ class GeoAstra(W.VBox):
             body += [head, box]
         self.go = _button("Create 2.5 m estimate", "ss-go", "play")
         self.go.layout.height = "38px"
+        self.grid_button = _button("Export 1 m grid", "ss-plain",
+                                   tip="Copy each original 10 m value to a 10 × 10 block and verify the GeoTIFF")
+        self.grid_button.disabled = True
+        self.grid_note = W.HTML('<div class="ss-note">Repeats the 10 m values. No new detail.</div>')
+        self.grid_result = W.HTML(layout=W.Layout(display="none", width="100%"))
         self.bar = W.IntProgress(0, 0, 1, layout=W.Layout(width="100%", display="none"))
         self.msg = W.HTML()
         self._body = W.VBox(
-            body + [self.method, self.hint, self.go, self.bar, self.msg],
+            body + [self.method, self.hint, self.go, self.grid_button, self.grid_note, self.grid_result, self.bar, self.msg],
             layout=W.Layout(width="292px", max_width="76vw", max_height="562px", overflow="hidden auto"),
         )
         self._body.add_class("geoastra").add_class("ss-popover")
@@ -601,6 +611,7 @@ class GeoAstra(W.VBox):
         )
         self.up_img.observe(self._safe(self.go, self._on_own), "value")
         self.go.on_click(self._safe(self.go, lambda: self.run(interactive=True)))
+        self.grid_button.on_click(self._safe(self.grid_button, lambda: self.export_1m(interactive=True)))
         self.view.observe(lambda c: c["new"] and self._look(c["new"]), "value")
         self.save.on_click(self._safe(self.save, self.download))
         self.basemap.observe(self._on_basemap, "value")
@@ -617,6 +628,8 @@ class GeoAstra(W.VBox):
             self._statuses.pop(key, None)
         self.activity.value = " · ".join(map(escape, self._statuses.values()))
         _show(self.busy_row, bool(self._statuses))
+        if key == "image":
+            self.grid_button.disabled = bool(label) or self._now is None
         if key == "image" and not label:
             _show(self.bar, False)
             self.go.disabled = False
@@ -661,7 +674,7 @@ class GeoAstra(W.VBox):
                 self.open_panel(True)
 
             finally:
-                button.disabled = button is self.go and self._job.task is not None
+                button.disabled = button in (self.go, self.grid_button) and self._job.task is not None
                 if self._job.task is None:
                     _show(self.bar, False)
 
@@ -899,6 +912,11 @@ class GeoAstra(W.VBox):
         self._drop(LOW)
         self._drop(HIGH)
         self._now, self.files, self.audit, self._bounds = None, {}, {}, None
+        self.grid_1m, self.grid_1m_checks = None, {}
+        self.grid_button.disabled = True
+        self.grid_result.value = ""
+        _show(self.grid_result, False)
+        _show(self.grid_note, True)
         self._reset_readout()
         _show(self.summary, False)
         _show(self.compare_box, False)
@@ -923,6 +941,7 @@ class GeoAstra(W.VBox):
             f"{lr.shape[2]} × {lr.shape[1]} px · 10 m · {(lr[0] > 0).mean():.1%} valid</div>"
         )
         _show(self.summary, True)
+        self.grid_button.disabled = False
         self.view.options = [LOW, HIDE]
         self.compare(LOW)
         _show(self.compare_box, True)
@@ -1189,6 +1208,44 @@ class GeoAstra(W.VBox):
     def _on_own(self):
         for name, data in _uploaded(self.up_img).items():
             self._own(name, data)
+
+    def export_1m(self, output=None, *, interactive=False):
+        """Write a 1 m grid from the loaded 10 m source, independent of any 2.5 m estimate."""
+        from uuid import uuid4
+
+        if not self._now or self.events.event or self.events._job.task or self.events._auto:
+            raise ValueError("Close disaster imagery and load a 10 m Sentinel-2 scene or local image first.")
+        if self._job.task:
+            raise ValueError("Wait for the current operation or click Stop before exporting.")
+        if output is None:
+            output = Path(self.folder) / f"{self._now['stamp']}_grid_1m_{uuid4().hex[:8]}.tif"
+        original = self.image("original")
+
+        def ready(result):
+            self.grid_1m, self.grid_1m_checks = result
+            path = Path(self.grid_1m).resolve()
+            if path.is_relative_to(Path.cwd()):
+                href = quote(path.relative_to(Path.cwd()).as_posix())
+                label = f'<a download href="{href}" title="{escape(path.name)}" target="_blank">Save GeoTIFF</a>'
+            else:
+                label = escape(str(path))
+            self.grid_result.value = (
+                f'<div class="ss-stat"><b>1 m grid verified</b> · {label}<br>'
+                '<small>Original 10 m values and masks preserved.</small></div>'
+            )
+            _show(self.grid_note, False)
+            _show(self.grid_result, True)
+            if interactive:
+                try:
+                    from google.colab import files
+                except ImportError:
+                    pass
+                else:
+                    files.download(self.grid_1m)
+            return self.grid_1m
+
+        return self._job.start("Writing and checking the 1 m grid…", lambda _: _export_grid(original, output),
+                               ready, interactive=interactive, timeout=600)
 
     # ---------------- run ----------------
     def run(self, uncertainty=None, *, validate=None, interactive=False):

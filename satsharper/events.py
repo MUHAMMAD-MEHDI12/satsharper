@@ -1,0 +1,492 @@
+"""Free high-resolution images of disasters: Maxar Open Data (2015-2025) and Vantor Open Data (2026 onwards).
+
+Maxar became Vantor in 2025. Both give RGB images of about 0.3 to 1 m, licensed CC BY-NC 4.0.
+There is no screen code here."""
+
+import datetime
+import gzip
+import json
+import re
+import unicodedata
+from concurrent.futures import ThreadPoolExecutor
+from importlib.resources import files
+
+import numpy as np
+import rasterio
+import shapely
+
+from .core import Affine
+
+VANTOR = "https://vantor-opendata.s3.amazonaws.com/events/catalog.json"
+MAXAR = (  # footprints of the older events, kept by the open-source project opengeos/maxar-open-data
+    "https://raw.githubusercontent.com/opengeos/maxar-open-data/master/datasets/{}.geojson",
+    "https://cdn.jsdelivr.net/gh/opengeos/maxar-open-data@master/datasets/{}.geojson",
+)
+LICENSE = "Image © Maxar / Vantor Open Data, CC BY-NC 4.0"
+HAZARDS = {
+    "Flood": "flood floods flooding glof inundation",
+    "Earthquake": "earthquake earthquakes quake quakes",
+    "Storm": "storm storms cyclone hurricane typhoon tornado",
+    "Fire": "fire fires wildfire wildfires",
+    "Volcano": "volcano volcanic eruption",
+    "Landslide": "landslide landslides debris mudslide",
+    "Explosion": "explosion blast",
+    "Other": "",
+}
+ALIASES = {
+    "usa": "united states",
+    "us": "united states",
+    "america": "united states",
+    "turkiye": "turkey",
+    "burma": "myanmar",
+    "drc": "dr congo",
+    "congo": "dr congo",
+    "tibet": "tibet",
+    "uk": "united kingdom",
+    "philippine": "philippines",
+}
+SKIP = {"in", "of", "the", "and", "hazard", "hazards", "disaster", "disasters", "event", "events", "image", "images"}
+MONTHS = "jan feb mar apr may jun jul aug sep oct nov dec".split()
+GDAL = dict(
+    GDAL_DISABLE_READDIR_ON_OPEN="EMPTY_DIR",
+    GDAL_HTTP_MAX_RETRY="3",
+    GDAL_HTTP_RETRY_DELAY="1",
+    GDAL_HTTP_TIMEOUT="60",
+    GDAL_HTTP_MULTIRANGE="YES",
+    GDAL_HTTP_MERGE_CONSECUTIVE_RANGES="YES",
+    VSI_CACHE="TRUE",
+)
+MAX_TILES = 40  # image files opened for one side of one view
+
+
+def _plain(text):
+    text = unicodedata.normalize("NFKD", str(text)).encode("ascii", "ignore").decode().lower()
+    return re.sub(r"[^a-z0-9]+", " ", text).strip()
+
+
+def _data(name):
+    return json.loads(gzip.decompress(files("satsharper").joinpath("data", name).read_bytes()))
+
+
+def _get(url, timeout=40):
+    import requests
+
+    r = requests.get(url, timeout=timeout)
+    r.raise_for_status()
+    return r.json()
+
+
+class Event:
+    """One disaster. date is the first day; only year and month when the exact day is not known."""
+
+    def __init__(self, id, title, hazard, date, countries, area, words="", spot=None, **more):
+        self.id, self.title, self.hazard, self.date = id, title, hazard, date
+        self.countries, self.area, self.spot = countries, area, spot
+        self.images, self.first, self.last = more.get("images"), more.get("first"), more.get("last")
+        self.about, self.links, self.source = more.get("about", ""), more.get("links"), more.get("source", "Maxar")
+        self._items = None
+        names = " ".join(countries)
+        self.words = set(_plain(f"{id} {title} {names} {words} {hazard} {HAZARDS.get(hazard, '')}").split())
+
+    @property
+    def start(self):
+        return datetime.date.fromisoformat(self.date if len(self.date) == 10 else self.date + "-01")
+
+    @property
+    def when(self):
+        return self.start.strftime("%d %b %Y" if len(self.date) == 10 else "%b %Y")
+
+    def __repr__(self):
+        return f"<Event {self.date} {self.title} ({', '.join(self.countries)})>"
+
+
+class Catalog:
+    """All events, newest first."""
+
+    def __init__(self):
+        self._countries = None
+        self.note = ""
+        self.events = [
+            Event(**{**e, "area": shapely.from_geojson(json.dumps(e["area"]))}) for e in _data("maxar_events.json.gz")
+        ]
+        self._live = False
+
+    # ---------------- the list ----------------
+    def country(self, name):
+        """The outline of a country (Natural Earth), or None."""
+        if self._countries is None:
+            self._countries = {
+                k: shapely.from_geojson(json.dumps(v)) for k, v in _data("countries.json.gz").items()
+            }
+        return self._countries.get(name)
+
+    def _where(self, boxes):
+        """Countries under the centres of these boxes, the most common first."""
+        self.country("")
+        centres = [shapely.Point((b[0] + b[2]) / 2, (b[1] + b[3]) / 2) for b in boxes]
+        count = {}
+        for name, shape in self._countries.items():
+            n = sum(shape.contains(c) for c in centres)
+            if n:
+                count[name] = n
+        total = sum(count.values())
+        return {k: round(v / total, 2) for k, v in sorted(count.items(), key=lambda x: -x[1]) if v / total >= 0.02}
+
+    def refresh(self):
+        """Add the newest events from the live Vantor catalog. Runs once; the older events never need it."""
+        import requests
+
+        if self._live:
+            return
+        try:
+            links = [x["href"] for x in _get(VANTOR)["links"] if x.get("rel") == "child"]
+        except (requests.RequestException, ValueError, KeyError):
+            self.note = "The list of 2026 events did not open, so only older events are shown."
+            return
+
+        def one(url):
+            try:
+                return self._vantor(_get(url), url)
+            except (requests.RequestException, ValueError, KeyError, IndexError, TypeError):
+                return None
+
+        with ThreadPoolExecutor(8) as pool:
+            new = list(pool.map(one, links))
+        self.note = f"{new.count(None)} new events did not open." if None in new else ""
+        known = {e.id for e in self.events}
+        self.events += [e for e in new if e and e.id not in known]
+        self.events.sort(key=lambda e: e.start, reverse=True)
+        self._live = None not in new
+
+    def _vantor(self, c, url):
+        from urllib.parse import urljoin
+
+        id = c["id"]
+        words = id.replace("_", "-").split("-")
+        while words and (words[-1].isdigit() or words[-1].lower()[:3] in MONTHS):
+            words.pop()
+        found = set(_plain(id).split())
+        hazard = next((h for h, w in HAZARDS.items() if found & set(w.split())), "Other")
+        boxes = c["extent"]["spatial"]["bbox"]
+        each = boxes[1:] or boxes  # the first box covers all images
+        span = c["extent"]["temporal"]["interval"][0]
+        date = str(c.get("odp:event_date") or "")[:10]
+        if not date:
+            m = re.search(r"([A-Za-z]{3})[a-z]*-(\d{4})$", id)
+            date = f"{m[2]}-{MONTHS.index(m[1].lower()) + 1:02d}" if m and m[1].lower() in MONTHS else str(span[1])[:10]
+        items = [urljoin(url, x["href"]) for x in c["links"] if x.get("rel") == "item"]
+        return Event(
+            id,
+            " ".join(words),
+            hazard,
+            date,
+            self._where(each),
+            shapely.union_all([shapely.box(*b[:2], *b[-2:]) if len(b) == 4 else shapely.box(b[0], b[1], b[3], b[4]) for b in each]),
+            images=len(items),
+            first=str(span[0])[:10],
+            last=str(span[1])[:10],
+            about=c.get("description") or "",
+            links=items,
+            source="Vantor",
+        )
+
+    # ---------------- search ----------------
+    def search(self, text="", hazard=None):
+        """Events for a country, a hazard or both: "nepal", "flood", "nepal flood". Newest first.
+        Events mainly in that country come before events that only touch it."""
+        words = [w for t in self._spell(text).split() if t not in SKIP for w in ALIASES.get(t, t).split()]
+        hits = [
+            e
+            for e in self.events
+            if (hazard in (None, "All") or e.hazard == hazard) and all(self._has(e, w) for w in words)
+        ]
+        main = self.named(text)
+        if main:  # the searched country
+            hits.sort(key=lambda e: e.countries.get(main, 1) < 0.3)  # a stable sort keeps newest first
+        return hits
+
+    def _spell(self, text):
+        """Correct small spelling mistakes: libia -> libya. A word that is not known stays as it is."""
+        from difflib import get_close_matches
+
+        known = {w for e in self.events for w in e.words if len(w) > 3} | set(ALIASES)
+        fix = lambda t: (get_close_matches(t, known, 1, 0.8) or [t])[0]
+        skip = lambda t: len(t) < 5 or t in SKIP or any(w.startswith(t) for w in known)
+        return " ".join(t if skip(t) else fix(t) for t in _plain(text).split())
+
+    @staticmethod
+    def _has(e, w):
+        return w in e.words or (len(w) >= 4 and any(x.startswith(w) for x in e.words))
+
+    def named(self, text):
+        """The country in the text, if there is one."""
+        words = " ".join(ALIASES.get(t, t) for t in self._spell(text).split())
+        names = {n for e in self.events for n in e.countries}
+        return next((n for n in sorted(names, key=len, reverse=True) if f" {_plain(n)} " in f" {words} "), None)
+
+    def near(self, lat, lon, box=None):
+        """Events with images at a place, or inside a box (south, west, north, east)."""
+        here = shapely.Point(lon, lat).buffer(0.03)
+        hits = [e for e in self.events if e.area.intersects(here)]
+        if not hits and box and max(box[2] - box[0], box[3] - box[1]) < 6:
+            hits = [e for e in self.events if e.area.intersects(shapely.box(box[1], box[0], box[3], box[2]))]
+        return hits
+
+    # ---------------- the images of one event ----------------
+    def items(self, event):
+        """Every image file of an event: [{key, date, geom, url, gsd, cloud, km2, cell, before}]"""
+        import requests
+
+        if event._items is not None:
+            return event._items
+        if event.links is not None:
+            with ThreadPoolExecutor(16) as pool:
+                raw = list(pool.map(self._stac, event.links))
+            out = [r for r in raw if r]
+            if not out:
+                raise ValueError("The images of this event did not open. Please wait a minute and try again.")
+        else:
+            for n, address in enumerate(MAXAR):
+                try:
+                    table = _get(address.format(event.id), 120)
+                    break
+                except (requests.RequestException, ValueError):
+                    if n == len(MAXAR) - 1:
+                        raise ValueError(
+                            "The image list of this event did not open. Please wait a minute and try again."
+                        ) from None
+            out = []
+            for f in table["features"]:
+                p = f["properties"]
+                if p.get("visual"):
+                    day = p["datetime"][:10]
+                    out.append(
+                        dict(
+                            key=f"{p['catalog_id']} {day}",
+                            date=day,
+                            geom=shapely.make_valid(shapely.from_geojson(json.dumps(f["geometry"]))),
+                            url=p["visual"],
+                            gsd=float(p.get("gsd") or 0.5),
+                            cloud=float(p.get("tile:clouds_percent") or 0),
+                            km2=float(p.get("tile:data_area") or 0),
+                            cell=f"{p.get('utm_zone')}/{p.get('quadkey')}",
+                        )
+                    )
+        start = event.start.isoformat()
+        for i in out:
+            i["before"] = i.get("before", i["date"] < start)
+        event._items = sorted(out, key=lambda i: i["date"])
+        return event._items
+
+    @staticmethod
+    def _stac(url):
+        import requests
+
+        try:
+            s = _get(url)
+            p = s["properties"]
+            g = shapely.make_valid(shapely.from_geojson(json.dumps(s["geometry"])))
+            out = dict(
+                key=s["id"],
+                date=p["datetime"][:10],
+                geom=g,
+                url=s["assets"]["visual"]["href"],
+                gsd=float(p.get("pan_gsd") or p.get("gsd") or 0.5),
+                cloud=float(p.get("eo:cloud_cover") or 0),
+                km2=0.0,
+                cell=None,
+            )
+            phase = str(p.get("phase") or "").lower()
+            if phase.startswith(("pre", "post")):
+                out["before"] = phase.startswith("pre")
+            return out
+        except (requests.RequestException, ValueError, KeyError, TypeError):
+            return None
+
+    def spot(self, event, at=None, country=None):
+        """The best place to open an event: (lon, lat). It has clear images from before and after, when they exist."""
+        items = self.items(event)
+        if at is not None and any(i["geom"].contains(shapely.Point(at)) for i in items):
+            return tuple(at)
+        inside = self.country(country) if country else None
+        if event.spot and (inside is None or inside.buffer(0.1).contains(shapely.Point(event.spot))):
+            if any(i["geom"].contains(shapely.Point(event.spot)) for i in items):
+                return tuple(event.spot)
+        pool = [i for i in items if inside is None or inside.intersects(i["geom"])] or items
+        pairs = []
+        if pool[0]["cell"]:  # Maxar: a regular grid of about 5 km cells
+            cells = {}
+            for i in pool:
+                cells.setdefault(i["cell"], ([], []))[i["before"]].append(i)
+            for after, before in cells.values():
+                if after and before:
+                    a = min(after, key=lambda i: (i["cloud"] > 10, -i["km2"], i["cloud"]))
+                    b = min(before, key=lambda i: (i["cloud"] > 10, -i["km2"], i["cloud"]))
+                    pairs.append((a, b))
+        else:  # Vantor: long strips
+            clear = lambda side: sorted((i for i in pool if i["before"] == side), key=lambda i: i["cloud"])[:12]
+            before = clear(True)
+            pairs = [(a, b) for a in clear(False) for b in before]
+        best, size = None, 0
+        middle = np.median([shapely.get_coordinates(p[0]["geom"]).mean(0) for p in pairs], axis=0) if pairs else None
+        for a, b in pairs:
+            common = a["geom"].intersection(b["geom"])
+            if common.area:
+                x, y = shapely.get_coordinates(common).mean(0)
+                score = common.area * (1 - max(a["cloud"], b["cloud"]) / 100) ** 2
+                score /= 1 + np.hypot(x - middle[0], y - middle[1]) * 0.5  # prefer the centre of the images
+                if score > size:
+                    best, size = common, score
+        if best is None:
+            best = min(pool, key=lambda i: (i["cloud"], -i["geom"].area))["geom"]
+        p = best.centroid if best.contains(best.centroid) else best.representative_point()
+        return p.x, p.y
+
+    def scenes(self, event, bounds):
+        """The images that touch a view (south, west, north, east), oldest first. One scene can have many files."""
+        s, w, n, e = bounds
+        view, centre = shapely.box(w, s, e, n), shapely.Point((w + e) / 2, (s + n) / 2)
+        found = {}
+        for i in self.items(event):
+            if i["geom"].intersects(view):
+                x = found.setdefault(
+                    i["key"], dict(key=i["key"], date=i["date"], before=i["before"], gsd=i["gsd"], items=[], centre=False, cloud=0)
+                )
+                x["items"].append(i)
+                if i["geom"].contains(centre):
+                    x["centre"], x["cloud"] = True, i["cloud"]
+        for x in found.values():
+            if not x["centre"]:
+                x["cloud"] = float(np.mean([i["cloud"] for i in x["items"]]))
+        return sorted(found.values(), key=lambda x: (x["date"], x["key"]))
+
+
+def choose(scenes):
+    """The last clear scene before the event and the first clear scene after it -> (left, right)."""
+    seen = [s for s in scenes if s["centre"]] or scenes
+    before, after = [s for s in seen if s["before"]], [s for s in seen if not s["before"]]
+
+    def first_clear(side):
+        return next((s for s in side if s["cloud"] <= 10), None) or min(side, key=lambda s: s["cloud"])
+
+    if before and after:
+        return first_clear(before[::-1]), first_clear(after)
+    if len({s["date"] for s in seen}) > 1:  # only one side of the event exists: show the change over time
+        old = first_clear(seen)
+        new = [s for s in seen[::-1] if s["date"] != old["date"]]
+        return tuple(sorted((old, first_clear(new)), key=lambda s: s["date"]))
+    return (seen[0], None) if seen else (None, None)
+
+
+# ---------------- pixels ----------------
+def view_grid(bounds, width, height):
+    """A web map grid for (south, west, north, east) -> (transform, width, height, map bounds)."""
+    from rasterio.warp import transform_bounds
+
+    s, w, n, e = bounds
+    x0, y0, x1, y1 = transform_bounds("EPSG:4326", "EPSG:3857", w, s, e, n)
+    t = Affine((x1 - x0) / width, 0, x0, 0, -(y1 - y0) / height, y1)
+    return t, width, height, ((s, w), (n, e))
+
+
+def _part(url, crs, t, width, height):
+    """One image file on the wanted grid -> (rgb, mask). GDAL downloads only the needed blocks and zoom level."""
+    from rasterio.enums import ColorInterp, Resampling
+    from rasterio.vrt import WarpedVRT
+
+    with rasterio.Env(**GDAL), rasterio.open(url) as src:
+        own = src.nodata is not None or ColorInterp.alpha in src.colorinterp
+        with WarpedVRT(
+            src, crs=crs, transform=t, width=width, height=height, resampling=Resampling.bilinear, add_alpha=not own
+        ) as v:
+            bands = (1, 2, 3) if src.count >= 3 else (1, 1, 1)
+            rgb, mask = v.read(bands), v.dataset_mask() > 0
+    if rgb.dtype != np.uint8:
+        rgb = np.clip(rgb, 0, 255).astype("uint8")
+    return rgb, mask & rgb.any(axis=0)
+
+
+def read(items, crs, t, width, height):
+    """Join the image files of one scene on one grid -> uint8 (4, height, width): red, green, blue, alpha."""
+    if len(items) > MAX_TILES:
+        raise ValueError("Zoom in a little to see the images.")
+    out = np.zeros((4, height, width), "uint8")
+    errors = 0
+
+    def job(i):
+        try:
+            return _part(i["url"], crs, t, width, height)
+        except rasterio.errors.RasterioError:
+            return None
+
+    with ThreadPoolExecutor(8) as pool:
+        for got in pool.map(job, items):
+            if got is None:
+                errors += 1
+                continue
+            rgb, mask = got
+            new = mask & (out[3] == 0)
+            out[:3, new] = rgb[:, new]
+            out[3, new] = 255
+    if errors == len(items):
+        raise ValueError("The image did not open. Please check the internet and try again.")
+    return out
+
+
+def picture(rgba):
+    """An image as an address that the map can show."""
+    import base64
+    import io
+    from PIL import Image
+
+    f = io.BytesIO()
+    Image.fromarray(rgba.transpose(1, 2, 0)).save(f, "WEBP", quality=86, method=2)
+    return "data:image/webp;base64," + base64.b64encode(f.getvalue()).decode()
+
+
+def save_view(scene, bounds, path, tags=None, max_px=6000):
+    """Save one scene inside (south, west, north, east) as a GeoTIFF in metres (UTM). Returns the pixel size."""
+    from rasterio.warp import transform_bounds
+
+    s, w, n, e = bounds
+    zone = int(np.clip((w + e) / 2 // 6 + 31, 1, 60))
+    crs = rasterio.crs.CRS.from_epsg((32600 if (s + n) / 2 >= 0 else 32700) + zone)
+    x0, y0, x1, y1 = transform_bounds("EPSG:4326", crs, w, s, e, n)
+    px = round(max(scene["gsd"], max(x1 - x0, y1 - y0) / max_px), 2)
+    width, height = int(np.ceil((x1 - x0) / px)), int(np.ceil((y1 - y0) / px))
+    t = Affine(px, 0, x0, 0, -px, y1)
+    a = read(scene["items"], crs, t, width, height)
+    with rasterio.open(
+        path, "w", driver="GTiff", width=width, height=height, count=3, dtype="uint8", crs=crs, transform=t,
+        photometric="RGB", compress="deflate", predictor=2, tiled=True, nodata=0, bigtiff="if_safer",
+    ) as f:  # fmt: skip
+        f.write(a[:3])
+        f.descriptions = ("red", "green", "blue")
+        f.update_tags(LICENSE="CC BY-NC 4.0", CREDIT="Maxar / Vantor Open Data Program", DATE=scene["date"], SCENE=scene["key"], **(tags or {}))
+    return px
+
+
+_catalog = None
+
+
+def catalog():
+    global _catalog
+    if _catalog is None:
+        _catalog = Catalog()
+    return _catalog
+
+
+def find_events(text="", hazard=None):
+    """Table of disasters with free high-resolution images, newest first: find_events("nepal")"""
+    import pandas as pd
+
+    c = catalog()
+    c.refresh()
+    return pd.DataFrame(
+        [
+            dict(date=e.date, event=e.title, hazard=e.hazard, countries=", ".join(e.countries), images=e.images,
+                 first_image=e.first, last_image=e.last, source=e.source, id=e.id)
+            for e in c.search(text, hazard)
+        ],
+        columns="date event hazard countries images first_image last_image source id".split(),
+    )  # fmt: skip

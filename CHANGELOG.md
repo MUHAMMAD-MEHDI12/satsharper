@@ -1,5 +1,12 @@
 # Changes
 
+## 0.5.0
+
+- Added disaster images: free pictures of about 0.3 to 1 m from Maxar Open Data (2015 to 2025) and Vantor Open Data (2026 onwards).
+- Search a country, a place or a hazard, for example nepal, derna or nepal flood. Events are listed newest first, and small spelling mistakes are understood.
+- The newest event opens by itself with the last clear image before it and the first clear image after it, on a slider with the real dates. The images follow the map when you drag or zoom.
+- Download saves the view as GeoTIFF files with the source and licence. Added find_events() for a table.
+
 ## 0.4.0
 
 - Added a compact world map with search, drawing, layers and tools. Existing local centres and the super_resolution entry point remain available.

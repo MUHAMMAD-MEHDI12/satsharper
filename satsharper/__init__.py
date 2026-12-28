@@ -7,6 +7,7 @@ m
 
 from ._version import __version__
 from .core import check, read_low_res, super_resolve
+from .events import find_events
 from .vector import read_vector
 from .validation import reduced_resolution, validate_reference
 
@@ -108,6 +109,7 @@ def sharpen(image, output=None, model=None, *, method="cpu", seed=42, encoding="
 __all__ = [
     "Map",
     "super_resolution",
+    "find_events",
     "sharpen",
     "read_vector",
     "super_resolve",

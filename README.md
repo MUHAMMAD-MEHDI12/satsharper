@@ -33,6 +33,30 @@ The existing `ss.super_resolution()` entry point still works. The CPU installati
 
 The default map opens at world extent. To start in Lahore use `ss.Map(center=(31.505, 74.295), zoom=14)`.
 
+## Disaster images, before and after
+
+Click the **triangle** at the top right of the map. This needs no login and no GPU.
+
+1. Write a country, a place or a hazard, for example `nepal`, `derna` or `nepal flood`, and press Enter
+2. All events are listed, **newest first**, and the newest one opens on the map
+3. Move the slider. The labels show the real dates of the two images
+4. **Older** and **Newer** open the next event. **Left** and **Right** choose other dates. **Show all** shows every event as a point
+5. Drag or zoom the map, and the images follow. **Download** saves this view as GeoTIFF files
+
+```python
+ss.find_events("nepal")                       # a table, newest first
+m.events.search("nepal")
+m.events.open("India-Floods-Oct-2023")        # South Lhonak glacial lake, Sikkim
+```
+
+- The images come from [Maxar Open Data](https://registry.opendata.aws/maxar-open-data/) (55 events, 2015 to 2025) and [Vantor Open Data](https://registry.opendata.aws/vantor-open-data/) (2026 onwards, read live). Maxar is now called Vantor.
+- Free images exist only for big disasters. A country with no such event has no result.
+- Some events have images from only one side. The map then says so and compares the oldest and the newest image.
+- **Licence: CC BY-NC 4.0.** Give credit to Maxar or Vantor. Commercial use is not allowed.
+- These are RGB pictures for looking and mapping. The values are not reflectance, so they are not a reference for the Verify tool.
+- For events where only the month is known, images from the first day of that month count as after the event.
+- Footprints of the older events: [opengeos/maxar-open-data](https://github.com/opengeos/maxar-open-data). Country outlines: Natural Earth.
+
 ## Choose a method
 
 | Method | How it works | Requirements |

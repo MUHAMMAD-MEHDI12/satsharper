@@ -26,5 +26,8 @@ test = ["pytest"]
 [tool.setuptools]
 packages = ["satsharper"]
 
+[tool.setuptools.package-data]
+satsharper = ["data/*.json.gz"]
+
 [tool.setuptools.dynamic]
 version = { attr = "satsharper._version.__version__" }

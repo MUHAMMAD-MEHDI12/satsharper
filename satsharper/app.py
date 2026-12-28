@@ -13,6 +13,7 @@ import numpy as np
 
 from . import core
 from ._version import __version__
+from .event_ui import EventPanel
 from .model import resolve
 from .sources import search_place
 from .vector import ACCEPT, HELP, area_of, for_map, read_vector
@@ -120,6 +121,7 @@ CSS = """<style>
 _ICONS = {
     "search": '<circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 5 5"/>',
     "layers": '<path d="M12 3 2 9l10 6 10-6-10-6Zm-10 10 10 6 10-6M2 17l10 6 10-6"/>',
+    "events": '<path d="M12 3 1.8 20.5h20.4L12 3Z"/><path d="M12 10v5M12 17.6v.4"/>',
     "tools": '<path d="M14 6a6 6 0 0 0-8-3l4 4-3 3-4-4a6 6 0 0 0 8 8l7 7a2 2 0 0 0 3-3l-7-7a6 6 0 0 0 0-5Z"/>',
 }
 
@@ -202,7 +204,7 @@ class SatSharper(W.VBox):
         self._found, self._searched, self._now, self._own_name = [], "", None, None
         self._layers, self._split = {}, None
         self._build(center, zoom)
-        super().__init__(children=[self._css, self.map, self.log_box])
+        super().__init__(children=[self._css, self.events.css, self.map, self.log_box])
         self.add_class("satsharper-map")
 
     # ---------------- the screen ----------------
@@ -424,8 +426,13 @@ class SatSharper(W.VBox):
         )
         self.layer_box.add_class("satsharper").add_class("ss-popover")
         self.layer_button.layout.margin = "0 9px 0 0"
+        self.events = EventPanel(self, _button, _icon)
+        self.events.button.layout.margin = "0 9px 0 0"
+        self.events.button.on_click(
+            lambda _: self.events.show_panel() if self.events.box.layout.display == "none" else self._pane(None)
+        )
         actions = W.HBox(
-            [self.layer_button, self.fold], layout=W.Layout(overflow="visible", margin="0 0 8px 0")
+            [self.events.button, self.layer_button, self.fold], layout=W.Layout(overflow="visible", margin="0 0 8px 0")
         )
         self.verify_button = _button(
             "Verify", "ss-go", "", "80px", "Check the exported files and compare a reference"
@@ -473,7 +480,7 @@ class SatSharper(W.VBox):
         )
         self.review_box.add_class("satsharper").add_class("ss-popover")
         self.panel = W.VBox(
-            [actions, self._body, self.layer_box, self.review_box],
+            [actions, self._body, self.layer_box, self.events.box, self.review_box],
             layout=W.Layout(align_items="flex-end", overflow="visible"),
         )
         self.panel.add_class("ss-tools")
@@ -588,6 +595,7 @@ class SatSharper(W.VBox):
         for key, pane, button in (
             ("tools", self._body, self.fold),
             ("layers", self.layer_box, self.layer_button),
+            ("events", self.events.box, self.events.button),
             ("review", self.review_box, None),
         ):
             _show(pane, key == name)
@@ -616,6 +624,7 @@ class SatSharper(W.VBox):
                 self.map.remove(layer)
             if slider:
                 self._look(SLIDER)
+            self.events.resume()
 
     def open_section(self, name=None):
         """Open one part of the panel: "area", "image", "more", or None to close all."""
@@ -646,6 +655,7 @@ class SatSharper(W.VBox):
         for k in (LOW, HIGH):
             if k in self._layers:
                 self._layers[k].opacity = value
+        self.events.opacity(value)
 
     def _centre(self):
         self.lat.value, self.lon.value = [round(x, 6) for x in self.map.center]
@@ -684,6 +694,7 @@ class SatSharper(W.VBox):
 
     def clear(self):
         """Reset layers and drawing state without deleting exports."""
+        self.events.close()
         self._clear_images()
         self._cache.clear()
         self.draw.clear()
@@ -706,14 +717,21 @@ class SatSharper(W.VBox):
         self._drop(name)
         self._layers[name] = layer
         self.map.add(layer)
+        self.events.resume()
 
     def _drop(self, name):
         self._no_slider()  # the slider must not be open while layers change
         old = self._layers.pop(name, None)
         if old is not None and old in self.map.layers:
             self.map.remove(old)
+        self.events.resume()
+
+    def _resume(self):
+        """Open the slider again after a change of the map layers."""
+        self.events.resume()
 
     def _no_slider(self):
+        self.events._pause()
         if self._split is not None:
             self.map.remove(self._split)
             self._split = None
@@ -741,6 +759,7 @@ class SatSharper(W.VBox):
             HIGH: "<b>After</b> · Estimated 2.5 m grid",
             HIDE: "The image is hidden.",
         }[what]
+        self.events.resume()
 
     def compare(self, what=SLIDER):
         """ "Slider", "10 m", "2.5 m" or "Hide"."""
@@ -778,6 +797,7 @@ class SatSharper(W.VBox):
     def _show_original(self, lr, crs, t, info, stamp, title):
         """Put the real 10 m image on the map, exactly at its place."""
         self._clear_images()
+        self.events.close()
         self.open_panel(True)
         if not self._base_selected:
             self.basemap.value = "Satellite"

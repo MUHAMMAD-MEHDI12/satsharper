@@ -16,6 +16,7 @@ from ._version import __version__
 from .event_ui import EventPanel
 from .model import resolve
 from .sources import search_place
+from .swipe import Swipe
 from .vector import ACCEPT, HELP, area_of, for_map, read_vector
 
 BLUE, RED, GREEN, GREY, ORANGE, YELLOW = "#17638A", "#C92A2A", "#007465", "#5F6B7A", "#B35900", "#FFCB57"
@@ -52,7 +53,6 @@ CSS = """<style>
 .satsharper .widget-toggle-button.mod-active { background:#17638A !important; color:#fff !important; }
 .satsharper button:disabled { opacity:.45; }
 .satsharper-map .leaflet-bar a { background-color:#fff !important; color:#1F2933 !important; }
-.satsharper-map .leaflet-sbs-divider { background:#FFCB57 !important; width:3px !important; }
  .satsharper-map .satsharper {
   font-family: system-ui, sans-serif; border-radius: 14px; box-shadow: 0 3px 20px #0a28302b;
   border: 1px solid #d2e1e6; overflow: hidden; max-width: min(80vw,396px);
@@ -78,14 +78,6 @@ CSS = """<style>
 .satsharper-map .leaflet-widgetcontrol:has(.satsharper) {border:0;box-shadow:none;background:transparent;}
 .satsharper-map .leaflet-bar {border-radius:8px;overflow:hidden}
 .satsharper-map .leaflet-container {font-family:system-ui,sans-serif;background:#dce7e9;}
-/* Each side owns a label which follows the actual Leaflet divider. */
-.satsharper-map .leaflet-sbs-divider::before,.satsharper-map .leaflet-sbs-divider::after {
-  position:absolute;top:calc(50% - 91px);pointer-events:none;white-space:nowrap;
-  padding:7px 12px;border-radius:6px;background:rgba(13,32,43,.92);color:#fff;
-  font:600 13px/18px system-ui,sans-serif;box-shadow:0 1px 6px #04182640;
-}
-.satsharper-map .leaflet-sbs-divider::before {content:"Before  ·  10 m";right:15px;}
-.satsharper-map .leaflet-sbs-divider::after {content:"After  ·  2.5 m estimate";left:15px;}
 .satsharper-map .leaflet-container {container-type:inline-size;}
 .satsharper-map .leaflet-control .ss-icon {
   min-width:40px;color:#23363d !important;background-color:#fff !important;
@@ -110,8 +102,6 @@ CSS = """<style>
 .satsharper-map .leaflet-bar a {height:34px;width:34px;line-height:34px;}
 .satsharper-map .leaflet-control-zoom a {line-height:34px;}
 @container (max-width:550px) {
-  .satsharper-map .leaflet-sbs-divider::before {content:"Before";right:9px;}
-  .satsharper-map .leaflet-sbs-divider::after {content:"After";left:9px;}
   .satsharper-map .ss-popover {max-width:calc(100cqw - 80px);}
   .satsharper-map .ss-compare {max-width:calc(100cqw - 22px)!important;}
 }
@@ -202,9 +192,10 @@ class SatSharper(W.VBox):
         self._base_selected = False
         self.area, self.images, self.files = None, [], {}
         self._found, self._searched, self._now, self._own_name = [], "", None, None
-        self._layers, self._split = {}, None
+        self._layers = {}
+        self.swipe = Swipe()  # the only slider of this map
         self._build(center, zoom)
-        super().__init__(children=[self._css, self.events.css, self.map, self.log_box])
+        super().__init__(children=[self._css, self.map, self.swipe, self.log_box])
         self.add_class("satsharper-map")
 
     # ---------------- the screen ----------------
@@ -229,6 +220,8 @@ class SatSharper(W.VBox):
             panes={
                 "ss_low": {"zIndex": 350, "pointerEvents": "none"},
                 "ss_high": {"zIndex": 351, "pointerEvents": "none"},
+                "ev_low": {"zIndex": 352, "pointerEvents": "none"},
+                "ev_high": {"zIndex": 353, "pointerEvents": "none"},
             },
             layout=W.Layout(height="660px", width="100%"),
         )
@@ -615,16 +608,10 @@ class SatSharper(W.VBox):
     def _boundary_visible(self, yes):
         layer = self._layers.get("area")
         if layer is not None:
-            slider = self._split is not None
-            if slider:
-                self._no_slider()
             if yes and layer not in self.map.layers:
                 self.map.add(layer)
             elif not yes and layer in self.map.layers:
                 self.map.remove(layer)
-            if slider:
-                self._look(SLIDER)
-            self.events.resume()
 
     def open_section(self, name=None):
         """Open one part of the panel: "area", "image", "more", or None to close all."""
@@ -717,28 +704,17 @@ class SatSharper(W.VBox):
         self._drop(name)
         self._layers[name] = layer
         self.map.add(layer)
-        self.events.resume()
 
     def _drop(self, name):
-        self._no_slider()  # the slider must not be open while layers change
+        if name in (LOW, HIGH):
+            self._no_slider()
         old = self._layers.pop(name, None)
         if old is not None and old in self.map.layers:
             self.map.remove(old)
-        self.events.resume()
-
-    def _resume(self):
-        """Open the slider again after a change of the map layers."""
-        self.events.resume()
 
     def _no_slider(self):
-        self.events._pause()
-        if self._split is not None:
-            self.map.remove(self._split)
-            self._split = None
-            for key in (LOW, HIGH):
-                layer = self._layers.get(key)
-                if layer is not None and layer not in self.map.layers:
-                    self.map.add(layer)
+        if "ss_low" in self.swipe.panes:
+            self.swipe.hide()
 
     def _look(self, what):
         low, high = self._layers.get(LOW), self._layers.get(HIGH)
@@ -748,18 +724,13 @@ class SatSharper(W.VBox):
         if high is not None:
             high.visible = what in (HIGH, SLIDER)
         if what == SLIDER and low is not None and high is not None:
-            # SplitMapControl supplies its own layer views. Avoid duplicate
-            # overlays (which otherwise also double the chosen opacity).
-            self.map.layers = tuple(x for x in self.map.layers if x not in (low, high))
-            self._split = L.SplitMapControl(left_layer=low, right_layer=high)
-            self.map.add(self._split)
+            self.swipe.show("ss_low", "ss_high", "Before · 10 m", "After · 2.5 m estimate")
         self.view_msg.value = {
             SLIDER: "<b>Before</b> · 10 m &nbsp; | &nbsp; <b>After</b> · 2.5 m estimate",
             LOW: "<b>Before</b> · Original 10 m",
             HIGH: "<b>After</b> · Estimated 2.5 m grid",
             HIDE: "The image is hidden.",
         }[what]
-        self.events.resume()
 
     def compare(self, what=SLIDER):
         """ "Slider", "10 m", "2.5 m" or "Hide"."""
@@ -850,10 +821,7 @@ class SatSharper(W.VBox):
             self.map.center, self.map.zoom = (la, lo), 14
         else:
             self.look_at(*box)
-        slider = self._split is not None
         self._put("place", L.Marker(location=(la, lo), draggable=False, title=name, name="Place"))
-        if slider:
-            self._look(SLIDER)
         self.open_section("area")
         if len(self._found) <= 1:
             self.open_panel(True)

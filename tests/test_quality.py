@@ -185,7 +185,7 @@ def test_map_offline(tmp_path):
     m.opacity.value = 0.7
     files = m.run()
     assert m._layers["2.5 m"].opacity == 0.7
-    assert m._layers["2.5 m"] not in m.map.layers
+    assert [x.name for x in m.map.layers].count("2.5 m") == 1  # drawn once, so its opacity is not doubled
     m.compare("10 m")
     assert m._layers["10 m"] in m.map.layers
     audit = json.loads(Path(files["manifest"]).read_text())

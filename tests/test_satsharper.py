@@ -86,10 +86,10 @@ def test_place_and_values_are_kept(tmp_path):
     assert c["same_crs"] and c["corner_shift_m"] == 0 and c["pixel_high_m"] == 2.5 and c["max_error"] < 1e-3
     assert set(zipfile.ZipFile(m.files["zip"]).namelist()) == {"original_10m.tif", "sharp_2_5m.tif", "check_report.txt", "before_after.png", "area.geojson", "run.json", "ai_uncertainty_2_5m.tif"}
     seen = lambda: [n for n in ("10 m", "2.5 m") if n in m._layers and m._layers[n].visible]
-    assert m.view.value == "Slider" and seen() == ["10 m", "2.5 m"] and m._split in m.map.controls
+    assert m.view.value == "Slider" and seen() == ["10 m", "2.5 m"] and m.swipe.panes == ("ss_low", "ss_high")
     for what in ("10 m", "2.5 m"):
         m.compare(what)
-        assert seen() == [what] and m._split is None
+        assert seen() == [what] and m.swipe.panes == ()
     m.compare("Hide")
     assert seen() == []
     out = satsharper.sharpen(m.files["original"], str(tmp_path / "s.tif"), model=MODEL)
@@ -134,4 +134,4 @@ def test_drawing_shows_the_real_image_and_the_panel_folds(tmp_path):
     m.fold.click()
     assert m._body.layout.display == ""
     draw(AREA)                                                       # a new drawing removes the old result
-    assert "2.5 m" not in m._layers and m._split is None and [l.name for l in m.map.layers].count("My area") == 1
+    assert "2.5 m" not in m._layers and m.swipe.panes == () and [l.name for l in m.map.layers].count("My area") == 1

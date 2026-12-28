@@ -158,28 +158,29 @@ def test_empty_parts_are_transparent_and_bad_files_are_reported(world, tmp_path)
 def test_panel_from_search_to_slider_and_back(world, tmp_path):
     m = ss.Map(folder=str(tmp_path / "out"))
     p = m.events
-    names = lambda: [x.name for x in m.map.layers]
+    on = lambda: m.swipe.panes == ("ev_low", "ev_high")
+    seen = lambda: [k for k, x in p._images.items() if x.visible and x in m.map.layers]
     p.button.click()
     assert p.box.layout.display == "" and len(p.list.options) == 56
     p.text.value = "libya"
     assert [o[1] for o in p.list.options] == ["Libya-Flooding-Aug-2026", "Libya-Floods-Sept-2023"]
-    assert p.event.id == "Libya-Flooding-Aug-2026" and p._split in m.map.controls, p.msg.value
+    assert p.event.id == "Libya-Flooding-Aug-2026" and on(), p.msg.value
     assert "&lt;b&gt;rain" in p.about.value and "2026-08-12" in p.title.value
     p.older.click()
-    assert p.event.id == "Libya-Floods-Sept-2023" and "2023-07-01" in p.css.value and "CC BY-NC" in p.title.value
-    assert abs(m.map.center[0] - LAT) < 1e-6 and m.map.zoom == 16 and p._split in m.map.controls
+    assert p.event.id == "Libya-Floods-Sept-2023" and m.swipe.left == "Before · 2023-07-01" and m.swipe.right == "After · 2023-09-13" and "CC BY-NC" in p.title.value
+    assert abs(m.map.center[0] - LAT) < 1e-6 and m.map.zoom == 17 and on()
     first = p._images["After"].url
     p.right.value = next(v for t, v in p.right.options if "2023-09-20" in t)
-    assert p._images["After"].url != first and p._split in m.map.controls and "2023-09-20" in p.title.value
+    assert p._images["After"].url != first and on() and "2023-09-20" in p.title.value
     p.mode.value = "Before"
-    assert p._split is None and "Before" in names() and "After" not in names()
+    assert not on() and seen() == ["Before"]
     p.mode.value = "Slider"
-    assert p._split in m.map.controls and "Before" not in names()
-    m.map.set_trait("bounds", ((LAT - 0.001, LON - 0.002), (LAT + 0.001, LON + 0.002)))
-    m.map.zoom = 18
+    assert on() and seen() == ["Before", "After"]
+    m.map.set_trait("bounds", ((LAT - 0.0005, LON - 0.001), (LAT + 0.0005, LON + 0.001)))
+    m.map.zoom = 19
     old = p._view
     p.follow()
-    assert p._view != old and p._split in m.map.controls  # a closer zoom loads finer pixels, the slider stays
+    assert p._view != old and on()  # a closer zoom loads finer pixels, the slider stays
     import zipfile
 
     z = p.download()
@@ -187,9 +188,9 @@ def test_panel_from_search_to_slider_and_back(world, tmp_path):
     p.older.click()
     assert "oldest" in p.msg.value and p.event.id == "Libya-Floods-Sept-2023"
     p.all.click()
-    assert p.event is None and p._split is None and p._pins in m.map.layers
+    assert p.event is None and not on() and p._pins in m.map.layers
     p.quit.click()
-    assert p._pins is None and "Before" not in names() and p.bar.layout.display == "none"
+    assert p._pins is None and not p._images and p.bar.layout.display == "none"
     p.text.value = "zzzzqq"
     assert "No free disaster images" in p.msg.value
 
@@ -201,11 +202,27 @@ def test_sentinel_work_and_disaster_images_do_not_mix(world, tmp_path):
     m.set_box(36.40, 74.55, 2)
     m.find_images("2026-08-01", "2026-09-30")
     m.run()
-    assert m._split in m.map.controls
+    assert m.swipe.panes == ("ss_low", "ss_high")
     m.events.open("Libya-Floods-Sept-2023")
-    assert m._split is None and m.events._split in m.map.controls and m.compare_box.layout.display == "none"
+    assert m.swipe.panes == ("ev_low", "ev_high") and m.compare_box.layout.display == "none"
     m.events.close()
-    assert m.events._split is None and m._split in m.map.controls and m.compare_box.layout.display == ""
+    assert m.swipe.panes == ("ss_low", "ss_high") and m.compare_box.layout.display == ""
     m.events.open("Libya-Floods-Sept-2023")
     m._on_draw(None, action="created", geo_json={"type": "Feature", "geometry": AREA.__geo_interface__})
-    assert m.events.event is None and m.events._split is None and m._layers["10 m"].visible
+    assert m.events.event is None and m.swipe.panes == () and m._layers["10 m"].visible
+
+
+def test_cloudy_strips_are_not_chosen(world, tmp_path):
+    """The cloud number of a strip says little about one place, so the place itself is checked."""
+    c = E.catalog()
+    c.refresh()
+    e = c.search("libya")[0]
+    items = c.items(e)
+    white = tmp_path / "white.tif"
+    (x,), (y,) = transform("EPSG:4326", CRS, [LON], [LAT])
+    cog(white, x, y, 1400, 1.0, 230)
+    after = next(i for i in items if not i["before"])
+    e._items = items + [{**after, "key": "w", "date": "2026-08-10", "url": str(white), "cloud": 0.0}]
+    lon, lat = c.spot(e)
+    left, right = E.choose(c.scenes(e, (lat - 0.002, lon - 0.002, lat + 0.002, lon + 0.002)))
+    assert right["date"] == "2026-08-12" and left["before"]

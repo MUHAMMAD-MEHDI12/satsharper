@@ -20,7 +20,8 @@ from .sources import search_place
 SLIDER, BEFORE, AFTER = "Slider", "Before", "After"
 LEFT, RIGHT = "#2F7BD9", "#E8590C"
 MIN_ZOOM = 14
-SIZE = (1500, 860)  # pixels of the first picture; later pictures follow the real map size
+ZOOM = 17  # houses and roads are clear
+SIZE = (1500, 860)  # map pixels of the first picture; later pictures follow the real map size
 
 
 class EventPanel:
@@ -31,7 +32,7 @@ class EventPanel:
         self.button = icon("events", "Disaster images: before and after")
         self.event, self.found, self.scenes, self.pair = None, [], [], (None, None)
         self._images, self._view, self._cache = {}, None, {}
-        self._split, self._lines, self._pins = None, None, None
+        self._lines, self._pins, self._labels = None, None, (BEFORE, AFTER)
         self._timer, self._busy, self._country = None, False, None
         full = W.Layout(width="100%")
         name = {"description_width": "52px"}
@@ -83,7 +84,6 @@ class EventPanel:
             layout=W.Layout(padding="6px 8px", display="none", max_width="min(86vw,440px)"),
         )
         self.bar.add_class("satsharper").add_class("ss-compare")
-        self.css = W.HTML(layout=W.Layout(height="0px", margin="0", overflow="hidden"))
         host.map.add(L.WidgetControl(widget=self.bar, position="bottomleft", transparent_bg=True))
 
         self.go.on_click(self._safe(lambda: self._typed()))
@@ -220,12 +220,9 @@ class EventPanel:
             self.host.map.center, self.host.map.zoom = (15, 10), 2
         else:
             self.host.look_at(s - 0.6, w - 0.6, n + 0.6, e + 0.6)
-        self.host._resume()
 
     def _clear_pins(self):
         if self._pins is not None:
-            self._pause()
-            self.host._no_slider()
             self.host.map.remove(self._pins)
             self._pins = None
 
@@ -261,8 +258,8 @@ class EventPanel:
         self.host.compare_box.layout.display = "none"
         if not self.host._base_selected:
             self.host.basemap.value = "Satellite"
-        self.host.map.center, self.host.map.zoom = (lat, lon), 16
-        self.load(self._around(lat, lon, 16, *SIZE), SIZE, new=True)
+        self.host.map.center, self.host.map.zoom = (lat, lon), ZOOM
+        self.load(self._around(lat, lon, ZOOM, *SIZE), SIZE, new=True)
         return event
 
     @staticmethod
@@ -313,7 +310,12 @@ class EventPanel:
         start = time.monotonic()
         bounds, size = self._view
         self._say("Loading the real image…", "#5F6B7A")
-        t, width, height, box = E.view_grid(bounds, *size)
+        # Real screens show more than one pixel per map pixel, so the picture is finer than the map, up to its own detail.
+        metres = (bounds[3] - bounds[1]) * 111320 * np.cos(np.radians(bounds[0])) / size[0]
+        finest = min(s["gsd"] for s in self.pair if s)
+        k = float(np.clip(metres / finest, 0.4, 2)) if metres < 6 else 1.0
+        k = min(k, 3600 / max(size))
+        t, width, height, box = E.view_grid(bounds, int(size[0] * k), int(size[1] * k))
         pictures = []
         for s in self.pair:
             if s is None:
@@ -326,10 +328,11 @@ class EventPanel:
                     self._cache.pop(next(iter(self._cache)))
             pictures.append(self._cache[key])
         both = all(pictures)
-        fresh = bool(self._images) != any(pictures) or both != (len(self._images) == 2)
-        if fresh:
-            self._drop_layers()
-        for side, address, pane in ((BEFORE, pictures[0], "ss_low"), (AFTER, pictures[1], "ss_high")):
+        fresh = {BEFORE, AFTER} & set(self._images) != {n for n, x in zip((BEFORE, AFTER), pictures) if x}
+        for side in list(self._images):
+            if fresh:
+                self.host.map.remove(self._images.pop(side))
+        for side, address, pane in ((BEFORE, pictures[0], "ev_low"), (AFTER, pictures[1], "ev_high")):
             if address is None:
                 continue
             if side in self._images:  # the picture changes at its place, so the slider does not jump
@@ -337,12 +340,12 @@ class EventPanel:
                     self._images[side].url, self._images[side].bounds = address, box
             else:
                 self._images[side] = L.ImageOverlay(url=address, bounds=box, pane=pane, name=side, opacity=self.host.opacity.value)
+                self.host.map.add(self._images[side])
         if fresh:
-            self.mode.options = [SLIDER, BEFORE, AFTER] if both else [BEFORE]
-            self.mode.value = SLIDER if both else BEFORE
+            self.mode.value = SLIDER
             self.mode.layout.display = "" if both else "none"
-            self._show(self.mode.value)
         self._text(both)
+        self._show(self.mode.value)
         self.bar.layout.display = ""
         self._footprints()
         self._say(f"&#10004; Loaded in {time.monotonic() - start:.0f} s. Drag the map, and the images follow.", "#007465")
@@ -361,12 +364,7 @@ class EventPanel:
         self.title.value = text + f"<br><small>{E.LICENSE}</small>"
         word = lambda s, w: w if s and s["before"] == (w == "Before") else ("Earlier" if w == "Before" else "Later")
         if both:
-            self.css.value = (
-                "<style>"
-                f'.satsharper-map .leaflet-sbs-divider::before{{content:"{word(left, "Before")}  ·  {left["date"]}" !important}}'
-                f'.satsharper-map .leaflet-sbs-divider::after{{content:"{word(right, "After")}  ·  {right["date"]}" !important}}'
-                "</style>"
-            )
+            self._labels = (f"{word(left, BEFORE)} · {left['date']}", f"{word(right, AFTER)} · {right['date']}")
 
     def _footprints(self):
         """Outlines of the two chosen scenes: blue for left, orange for right."""
@@ -382,63 +380,42 @@ class EventPanel:
         key = tuple(s and s["key"] for s in self.pair)
         if self._lines is not None and self._lines[0] == key:
             return
-        layer = L.GeoJSON(
-            data={"type": "FeatureCollection", "features": shapes},
-            style={"fillOpacity": 0, "weight": 2},
-            name="Image outlines",
-        )
-        self._pause()
-        self.host._no_slider()
-        if self._lines is not None:
-            self.host.map.remove(self._lines[1])
-        self.host.map.add(layer)
+        data = {"type": "FeatureCollection", "features": shapes}
+        if self._lines is None:
+            layer = L.GeoJSON(data=data, style={"fillOpacity": 0, "weight": 2}, name="Image outlines")
+            self.host.map.add(layer)
+        else:
+            layer = self._lines[1]
+            layer.data = data
         self._lines = (key, layer)
-        self.resume()
 
     # ---------------- layers ----------------
     def _show(self, what):
-        self._pause()
-        self.host._no_slider()
+        """Slider, Before or After. The two pictures stay on the map; only their visibility changes."""
+        both = len(self._images) == 2
         for side, layer in self._images.items():
-            want = what == side or (what != SLIDER and len(self._images) == 1)
-            if want and layer not in self.host.map.layers:
-                self.host.map.add(layer)
-            elif not want and layer in self.host.map.layers:
-                self.host.map.remove(layer)
-        self.resume()
-
-    def _pause(self):
-        """The slider must not be open while the layers of the map change."""
-        if self._split is not None:
-            self.host.map.remove(self._split)
-            self._split = None
-
-    def resume(self):
-        if self.event and self.mode.value == SLIDER and len(self._images) == 2 and self._split is None and self.host._split is None:
-            self._split = L.SplitMapControl(left_layer=self._images[BEFORE], right_layer=self._images[AFTER])
-            self.host.map.add(self._split)
+            layer.visible = what in (SLIDER, side) or not both
+        if both and what == SLIDER:
+            self.host.swipe.show("ev_low", "ev_high", *self._labels)
+        elif "ev_low" in self.host.swipe.panes:
+            self.host.swipe.hide()
 
     def opacity(self, value):
         for layer in self._images.values():
             layer.opacity = value
 
-    def _drop_layers(self):
-        self._pause()
-        for layer in self._images.values():
-            if layer in self.host.map.layers:
-                self.host.map.remove(layer)
-        self._images = {}
-
     def _drop_images(self):
         if self._timer:
             self._timer.cancel()
-        self._drop_layers()
-        if self._lines is not None:
-            self.host.map.remove(self._lines[1])
-            self._lines = None
+        if "ev_low" in self.host.swipe.panes:
+            self.host.swipe.hide()
+        for layer in [*self._images.values(), *([self._lines[1]] if self._lines else [])]:
+            if layer in self.host.map.layers:
+                self.host.map.remove(layer)
+        self._images, self._lines = {}, None
         self.event, self._view, self.scenes, self.pair = None, None, [], (None, None)
         self.bar.layout.display = self.pick_box.layout.display = "none"
-        self.about.value = self.css.value = ""
+        self.about.value = ""
 
     def close(self):
         """Remove the disaster images. Your Sentinel-2 work stays."""

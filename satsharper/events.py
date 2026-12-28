@@ -45,6 +45,15 @@ ALIASES = {
     "uk": "united kingdom",
     "philippine": "philippines",
 }
+# Places worth opening first for new events, from public reports. The first one with clear images is used.
+SPOTS = {
+    "Nepal-Flooding-Aug-2026": [  # Bhote Koshi and Trishuli valley, Rasuwa
+        (85.378, 28.279),  # Rasuwagadhi, the border
+        (85.340, 28.163),  # Syabrubesi
+        (85.148, 27.923),  # Trishuli Bazar
+    ],
+}
+MORE_WORDS = {"Nepal-Flooding-Aug-2026": "rasuwa rasuwagadhi trishuli bhote koshi lhende langtang glacier collapse avalanche"}
 SKIP = {"in", "of", "the", "and", "hazard", "hazards", "disaster", "disasters", "event", "events", "image", "images"}
 MONTHS = "jan feb mar apr may jun jul aug sep oct nov dec".split()
 GDAL = dict(
@@ -188,6 +197,7 @@ class Catalog:
             about=c.get("description") or "",
             links=items,
             source="Vantor",
+            words=MORE_WORDS.get(id, ""),
         )
 
     # ---------------- search ----------------
@@ -323,10 +333,8 @@ class Catalog:
                     a = min(after, key=lambda i: (i["cloud"] > 10, -i["km2"], i["cloud"]))
                     b = min(before, key=lambda i: (i["cloud"] > 10, -i["km2"], i["cloud"]))
                     pairs.append((a, b))
-        else:  # Vantor: long strips
-            clear = lambda side: sorted((i for i in pool if i["before"] == side), key=lambda i: i["cloud"])[:12]
-            before = clear(True)
-            pairs = [(a, b) for a in clear(False) for b in before]
+        else:
+            return self._strips(event, pool)
         best, size = None, 0
         middle = np.median([shapely.get_coordinates(p[0]["geom"]).mean(0) for p in pairs], axis=0) if pairs else None
         for a, b in pairs:
@@ -342,6 +350,61 @@ class Catalog:
         p = best.centroid if best.contains(best.centroid) else best.representative_point()
         return p.x, p.y
 
+    def _strips(self, event, pool):
+        """Vantor images are long strips. The company points its satellites at the damage, so the place that most
+        images share is a good place. The cloud number is for the whole strip, so the cloud is checked at the place."""
+        side = lambda k: [i for i in pool if i["before"] == k]
+        before, after = side(True), side(False)
+        places = list(SPOTS.get(event.id, []))
+        x0, y0, x1, y1 = shapely.total_bounds([i["geom"] for i in after or pool])
+        gx, gy = np.meshgrid(np.linspace(x0, x1, 60), np.linspace(y0, y1, 60))
+        count = lambda items: sum((shapely.contains_xy(i["geom"], gx, gy) * (1 - i["cloud"] / 100) for i in items), np.zeros(gx.shape))
+        a, b = count(after), count(before)
+        score = np.sqrt(a * b) if before and after and (a * b).any() else a + b
+        for _ in range(3):
+            if score.max() <= 0:
+                break
+            r, c = np.unravel_index(score.argmax(), score.shape)
+            places.append((float(gx[r, c]), float(gy[r, c])))
+            score[max(0, r - 8) : r + 9, max(0, c - 8) : c + 9] = 0
+        best, least = None, 9.0
+        for p in places:
+            over = [i for i in pool if i["geom"].contains(shapely.Point(p))]
+            sides = {i["before"] for i in over}
+            if not over or (before and after and len(sides) < 2):
+                continue
+            cloud = self.local_cloud(over, p)
+            worst = max(min(cloud[i["key"]] for i in over if i["before"] == k) for k in sides)
+            if worst < least:
+                best, least = p, worst
+            if worst <= 0.15:
+                break
+        if best is None:
+            p = min(pool, key=lambda i: i["cloud"])["geom"].representative_point()
+            best = (p.x, p.y)
+        return best
+
+    def local_cloud(self, items, at, km=1.2):
+        """Share of white or empty pixels around a place, from a tiny version of each image: {key: 0 to 1}."""
+        lon, lat = at
+        dy, dx = km / 2 / 110.6, km / 2 / (111.3 * np.cos(np.radians(lat)))
+        t, w, h, _ = view_grid((lat - dy, lon - dx, lat + dy, lon + dx), 96, 96)
+
+        def one(i):
+            known = i.setdefault("local", {})
+            spot = (round(lon, 3), round(lat, 3))
+            if spot not in known:
+                try:
+                    rgb, mask = _part(i["url"], "EPSG:3857", t, w, h)
+                    low, high = rgb.min(axis=0).astype(int), rgb.max(axis=0).astype(int)
+                    known[spot] = float((~mask | ((low > 165) & (high - low < 40))).mean())
+                except rasterio.errors.RasterioError:
+                    known[spot] = 1.0
+            return known[spot]
+
+        with ThreadPoolExecutor(8) as pool:
+            return dict(zip([i["key"] for i in items], pool.map(one, items)))
+
     def scenes(self, event, bounds):
         """The images that touch a view (south, west, north, east), oldest first. One scene can have many files."""
         s, w, n, e = bounds
@@ -354,7 +417,8 @@ class Catalog:
                 )
                 x["items"].append(i)
                 if i["geom"].contains(centre):
-                    x["centre"], x["cloud"] = True, i["cloud"]
+                    here = i.get("local", {}).get((round(centre.x, 3), round(centre.y, 3)))
+                    x["centre"], x["cloud"] = True, i["cloud"] if here is None else here * 100
         for x in found.values():
             if not x["centre"]:
                 x["cloud"] = float(np.mean([i["cloud"] for i in x["items"]]))
@@ -367,7 +431,7 @@ def choose(scenes):
     before, after = [s for s in seen if s["before"]], [s for s in seen if not s["before"]]
 
     def first_clear(side):
-        return next((s for s in side if s["cloud"] <= 10), None) or min(side, key=lambda s: s["cloud"])
+        return next((s for s in side if s["cloud"] <= 15), None) or min(side, key=lambda s: s["cloud"])
 
     if before and after:
         return first_clear(before[::-1]), first_clear(after)

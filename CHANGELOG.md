@@ -1,5 +1,12 @@
 # Changes
 
+## 0.5.1
+
+- One slider for the whole map. The slider of the map library could leave extra lines in VS Code, so SatSharper now has its own. Its labels are at the bottom.
+- Disaster images open closer and sharper, at a place with clear images. For the new Vantor images, the cloud is checked at the place itself.
+- The Nepal flood of August 2026 opens in the Bhote Koshi and Trishuli valley.
+- New requirement: anywidget.
+
 ## 0.5.0
 
 - Added disaster images: free pictures of about 0.3 to 1 m from Maxar Open Data (2015 to 2025) and Vantor Open Data (2026 onwards).

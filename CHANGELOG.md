@@ -1,5 +1,11 @@
 # Changes
 
+## 0.10.0
+
+- Added a basemap slider for the verified 1 m grid. Switch the right side between 1 m and 2.5 m and use **Show cells** to see the grid spacing. The 1 m display preserves the original 10 m measurements.
+- Added a spectral graph, NDVI, NDWI, NDBI and tentative cover estimates to **Inspect**. Sentinel-2 B11 loads independently of the visible image. New Python methods include `m.inspect()`, `m.image("swir")` and `m.validate_land_cover()`.
+- Display class precision and reference counts only after validation with labelled points. The map uses original measurements for the indices on either side.
+
 ## 0.9.0
 
 - Added a separate, CPU-based 1 m grid export from 10 m data. It repeats each sample and mask 100 times without inferring finer spatial detail. The existing 2.5 m CPU and OpenSR modes remain available.

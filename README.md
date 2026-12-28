@@ -1,6 +1,6 @@
 # GeoAstra
 
-Compare before-and-after disaster imagery and explore Sentinel-2 surface reflectance in Jupyter, VS Code or Colab. Inspect original 10 m pixels alongside a 2.5 m estimate, or copy the original measurements to a 1 m grid.
+Compare before-and-after disaster imagery and explore Sentinel-2 surface reflectance in Jupyter, VS Code or Colab. Compare the original 10 m pixels with a 2.5 m estimate or a verified 1 m grid. Click a pixel to see its reflectance, spectrum and land-cover indicators.
 
 [![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/MUHAMMAD-MEHDI12/satsharper/blob/main/GeoAstra.ipynb)
 
@@ -29,9 +29,9 @@ Run the import cell in every new kernel. If you used `import GeoAstra as ga`, ca
 4. Click the stacked **Layers** icon for basemaps, boundary visibility and opacity. **Inspect** reads the visible side at a clicked point. Read the label to distinguish measured reflectance from the estimate.
 5. Select **Create 2.5 m estimate**. The slider labels follow the divider. **Before** shows the original 10 m pixels on the left. **After** shows the estimated grid on the right.
 6. Select **Verify** to recheck the saved GeoTIFFs. Open **Reference** to upload a separate, aligned 2.5 m RGB-NIR GeoTIFF for a quantitative comparison.
-7. Select **Download** for a ZIP. Files also remain in `m.files`. **Reset** clears map state and the scene cache while keeping exports on disk.
+7. Select **2.5 m ZIP** for the estimate and reports. Files also remain in `m.files`. **Reset** clears map state and the scene cache while keeping exports on disk.
 
-For a separate 1 m GeoTIFF, select **Export 1 m grid** in Tools after loading the 10 m image. You can keep both outputs for the same scene.
+For a separate 1 m GeoTIFF, select **Export 1 m grid** in Tools after loading the 10 m image. The slider opens automatically. With both outputs available, choose **1 m** or **2.5 m** beside **After** to change the right side.
 
 The default map opens at world extent. To start in Lahore use `GeoAstra.Map(center=(31.505, 74.295), zoom=14)`.
 
@@ -49,9 +49,13 @@ The 1 m option is useful when a GIS workflow needs a finer grid aligned to the o
 grid = m.export_1m()
 print(grid)
 print(m.grid_1m_checks)
+m.compare("Slider", right="1 m")
+m
 ```
 
-The map copies the calibrated, masked **10 m original**. It always starts from that image, including when you have already made a 2.5 m estimate. Your 2.5 m ZIP and slider remain available. The separate GeoTIFF path is in `m.grid_1m`. The button works in the background and supports **Stop**. In a notebook you can also use `m.export_1m(interactive=True)` followed by `await m.wait()`.
+Choose **Show cells** to zoom in. Drag the divider to see a 10 m square on the left and the corresponding 100 smaller squares on the right. Both sides show the same acquisition and the same colours. **Hide cells** removes the outlines. At zoom levels below 20 the outlines disappear to keep the map readable. Choose the bottom **1 m** button to fill the view with that layer. To switch back to the estimate, use `m.compare("Slider", right="2.5 m")` after creating it.
+
+The map copies the calibrated, masked **10 m original**. It always starts from that image, including when you have already made a 2.5 m estimate. Your 2.5 m ZIP and slider remain available. The separate GeoTIFF path is in `m.grid_1m`. Reopen **Tools** for the **Save GeoTIFF** link. With the exporting map active, `GeoAstra.show(m.grid_1m)` returns to its slider. The display reuses the identical original preview at a bounded size. Clicking the right side reads the corresponding cell of the verified file. The button works in the background and supports **Stop**. In a notebook you can also use `m.export_1m(interactive=True)` followed by `await m.wait()`.
 
 To preserve raw file values, including valid zeros, supply the original GeoTIFF directly. This bypasses map calibration and masking.
 
@@ -100,6 +104,42 @@ Both dates must cover the map centre. Gaps are grey, and missing coverage clears
 
 [Maxar Open Data](https://registry.opendata.aws/maxar-open-data/) and [Vantor Open Data](https://registry.opendata.aws/vantor-open-data/) provide RGB imagery for selected events. Credit the provider and follow [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/). RGB values are unsuitable as a reflectance reference in **Verify**. The bundled Pakistan index contains metadata only, derived from [opengeos/maxar-open-data](https://github.com/opengeos/maxar-open-data). Regenerate it with `python scripts/build_pakistan_index.py`.
 
+## Inspect a pixel
+
+Click **Inspect**, then click inside the image. The first row of numbers comes from the side you clicked. On a Sentinel-2 comparison map the spectral graph, indices and screening rules use the original measurements, even on the estimated side. The graph shows reflectance in band order. Its horizontal spacing is categorical.
+
+| Indicator | Calculation | Interpretation |
+| --- | --- | --- |
+| NDVI | (NIR − red) / (NIR + red) | Greenness |
+| NDWI | (green − NIR) / (green + NIR) | Possible open water |
+| NDBI | (SWIR − NIR) / (SWIR + NIR) | Possible built-up surfaces, with bare-soil confusion |
+
+Sentinel-2 scenes request B11 (shortwave infrared) separately in the notebook. Its native 20 m observations are aligned to the 10 m grid by nearest neighbour and masked with the scene. The four reconstruction bands and the TIFF outputs are unchanged. If B11 is missing, loading or masked, NDBI is unavailable. The remaining bands still work. Standalone rasters need named bands and reflectance units to show a spectrum. Local four-band files have no SWIR, and RGB disaster imagery has no NIR. The inspector skips missing or negative input reflectances and zero denominators for the corresponding index.
+
+```python
+# Use a point within your loaded scene. Here the example is in Lahore.
+pixel = m.inspect(31.505, 74.295, side="original")
+print(pixel["values"], pixel["spectrum"])
+print(pixel["indices"], pixel["land_cover"], pixel["validation"])
+# When the optional band is available, access its aligned array separately.
+swir = m.image("swir").to_numpy("swir")
+```
+
+**Cover estimates are exploratory.** With valid NDVI and NDWI the rules indicate water for NDWI > 0.15 and NDVI ≤ 0, vegetation for NDVI ≥ 0.35, or possible built-up for NDBI ≥ 0.10, NDVI < 0.20 and NDWI < 0. Other combinations remain uncertain. Bright soil, cloud, shadows and mixed pixels can mislead the rules. A single click cannot establish a building footprint or flooding.
+
+### Check a class against reference points
+
+Use independent, representative observations from the same area and time. Supply a GeoDataFrame with a CRS and one point per original pixel. The label column accepts `Water`, `Vegetation`, `Built-up` and `Other`. Reserve these points for evaluation, separate from any used to tune thresholds. Avoid spatial clusters and multiple samples from the same 20 m SWIR footprint.
+
+```python
+import geopandas as gpd
+
+points = gpd.read_file("reference_points.gpkg")
+m.validate_land_cover(points, column="class")
+```
+
+The table shows predictions by row and reference labels by column. The inspector reports **class precision** as the number of correct reference matches divided by all samples predicted in that class. It displays the sample count. Precision on this sample does not give a probability for an individual pixel. A class with no validation examples has no score. Switching scenes clears the results.
+
 ## Work with the displayed pixels
 
 Use **Inspect** and click inside the image. On a split map the divider chooses the side. The readout gives coordinates, acquisition date when available, and the band values. Transparent gaps have no data. A quick preview must finish loading before you can inspect it.
@@ -112,7 +152,7 @@ GeoAstra.show()             # display the active map in a notebook cell
 ```python
 import numpy as np
 
-img = GeoAstra.image()      # keep this view even if you pan or load another image
+img = GeoAstra.image()      # use m.image("original") for large 1 m grids
 red = img.to_numpy("red")  # one band as a 2D array
 print(np.nanmean(red))
 GeoAstra.bands()            # pandas table with names, units, valid counts and statistics

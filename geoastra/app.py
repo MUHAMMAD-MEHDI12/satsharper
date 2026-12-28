@@ -1,4 +1,4 @@
-"""The map tool. Everything is on the map: a panel that opens and closes, and a slider to compare 10 m with 2.5 m."""
+"""The map tool. Everything is on the map: a panel that opens and closes, and a slider to compare output grids."""
 
 import datetime, json, os, time, zipfile
 from html import escape
@@ -11,9 +11,9 @@ import ipyleaflet as L
 import ipywidgets as W
 import numpy as np
 
-from . import core, raster
+from . import core, inspector, raster
 from .jobs import Job
-from .grid import _export as _export_grid
+from .grid import _export as _export_grid, _outlines
 from ._version import __version__
 from .event_ui import EventPanel
 from .model import resolve
@@ -22,7 +22,7 @@ from .swipe import Swipe
 from .vector import ACCEPT, HELP, area_of, for_map, read_vector
 
 BLUE, RED, GREEN, GREY, ORANGE, YELLOW = "#17638A", "#C92A2A", "#007465", "#5F6B7A", "#B35900", "#FFCB57"
-SLIDER, LOW, HIGH, HIDE = "Slider", "10 m", "2.5 m", "Hide"
+SLIDER, LOW, HIGH, GRID, HIDE = "Slider", "10 m", "2.5 m", "1 m", "Hide"
 ESRI = "https://server.arcgisonline.com/ArcGIS/rest/services/{}/MapServer/tile/{{z}}/{{y}}/{{x}}"
 BASEMAPS = {
     "Topo": (
@@ -97,6 +97,10 @@ CSS = """<style>
 .geoastra-map .ss-readout {padding:5px 8px;background:#eaf6f4;color:#123842;border-left:3px solid #007465}
 .geoastra-map .ss-plain.mod-active {background:#0a6e66!important;color:white!important}
 .geoastra-map .ss-compare {position:relative}
+.geoastra-map .ss-compare .widget-toggle-buttons button {padding-inline:3px}
+.geoastra-map .ss-grid-heading {padding-right:31px;box-sizing:border-box}
+.geoastra-map .ss-grid-heading .widget-html {margin:2px}
+.geoastra-map .ss-grid-heading .widget-toggle-buttons {flex-shrink:0}
 .geoastra-map .ss-compare > .widget-html:first-child {padding-right:32px;box-sizing:border-box}
 .geoastra-map .ss-mini {position:absolute;right:7px;top:5px;font-size:19px!important;padding:0}
 .geoastra-map .ss-compare.ss-folded {padding:2px!important;width:42px!important;height:42px}
@@ -209,7 +213,8 @@ class GeoAstra(W.VBox):
     m.set_box(36.32, 74.87, km=3)       use a square as the area
     m.find_images("2026-08-01", "2026-09-30", cloud=10)     find the images and show the clearest one, 10 m
     m.run()                             make the 2.5 m image and open the slider
-    m.compare("2.5 m")                  "Slider", "10 m", "2.5 m" or "Hide"
+    m.export_1m()                       verify the 1 m grid and open the slider
+    m.compare("Slider", right="1 m")    "Slider", "10 m", "2.5 m", "1 m" or "Hide"
     m.files                             where the results are
     """
 
@@ -229,7 +234,8 @@ class GeoAstra(W.VBox):
         self.audit = {}
         self.grid_1m, self.grid_1m_checks = None, {}
         self._bounds = None
-        self._cache = {}
+        self._cache, self._swir_cache = {}, {}
+        self._last_click = None
         self._base_selected = False
         self.area, self.images, self.files = None, [], {}
         self._found, self._searched, self._now, self._own_name = [], "", None, None
@@ -237,6 +243,7 @@ class GeoAstra(W.VBox):
         self.swipe = Swipe()  # the only slider of this map
         self._statuses = {}
         self._job = Job(lambda label: self._status("image", label), self._error)
+        self._swir_job = Job(lambda label: self._status("swir", label), self._swir_failed)
         self._build(center, zoom)
         self.stop = _button("Stop", "ss-plain", "stop", "86px", "Stop loading or processing")
         self.stop.on_click(lambda _: self.cancel())
@@ -255,14 +262,14 @@ class GeoAstra(W.VBox):
         default_base = "Topo" if zoom < 10 else "Satellite"
         url, credit = BASEMAPS[default_base]
         self.base = L.TileLayer(
-            url=url, attribution=credit, name="Basemap", base=True, max_native_zoom=17, max_zoom=20
+            url=url, attribution=credit, name="Basemap", base=True, max_native_zoom=17, max_zoom=22
         )
         self.map = L.Map(
             center=center,
             zoom=zoom,
             min_zoom=2,
             zoom_control=False,
-            max_zoom=20,
+            max_zoom=22,
             layers=[self.base],
             scroll_wheel_zoom=True,
             panes={
@@ -309,12 +316,12 @@ class GeoAstra(W.VBox):
         self.fit = _button("Fit area", "ss-plain", "expand", "32%")
         self.inspect_button = W.ToggleButton(
             description="Inspect",
-            icon="eyedropper",
-            tooltip="Click the visible image to read all its bands",
+            tooltip="Click the visible image to read its bands, indices and spectrum",
             layout=W.Layout(width="92px", height="32px", margin="2px 0"),
         )
         self.inspect_button.add_class("ss-plain")
-        self.readout = W.HTML(layout=W.Layout(display="none", margin="2px", width="auto"))
+        self.readout = W.HTML(layout=W.Layout(display="none", margin="2px", width="auto",
+                                              max_height="min(250px,38vh)", overflow="auto"))
         self.readout.add_class("ss-readout")
         self.summary = W.HTML(layout=W.Layout(display="none", margin="3px 0"))
 
@@ -542,14 +549,26 @@ class GeoAstra(W.VBox):
         self._say("Draw a rectangle on the map to find a scene, or open a local GeoTIFF.")
 
         # compare, at the bottom of the map
-        self.view = W.ToggleButtons(options=[LOW, HIDE], value=LOW, style={"button_width": "62px"})
-        self.view_msg = W.HTML()
-        self.save = _button("Download", "ss-blue", "download", "110px")
+        self.view = W.ToggleButtons(options=[LOW, HIDE], value=LOW, style={"button_width": "54px"})
+        self.right_grid = W.ToggleButtons(
+            options=[HIGH, GRID], value=HIGH,
+            style={"button_width": "53px"},
+            layout=W.Layout(display="none", width="auto"),
+        )
+        self.view_msg = W.HTML(layout=W.Layout(width="auto"))
+        self.cells = W.ToggleButton(description="Show cells", value=False,
+                                    tooltip="Zoom in to compare 10 m and 1 m cell outlines",
+                                    layout=W.Layout(width="94px", display="none", height="28px"))
+        self.cells.add_class("ss-plain")
+        heading = W.HBox([self.view_msg, self.right_grid, self.cells],
+                         layout=W.Layout(align_items="center", flex_flow="row wrap"))
+        heading.add_class("ss-grid-heading")
+        self.save = _button("2.5 m ZIP", "ss-blue", "", "110px", "Download the 2.5 m estimate and report")
         _show(self.save, False)
         _show(self.verify_button, False)
         self.compare_box = W.VBox(
             [
-                self.view_msg,
+                heading,
                 self.readout,
                 W.HBox([self.view, self.inspect_button], layout=W.Layout(align_items="center", flex_flow="row wrap")),
                 W.HBox(
@@ -612,6 +631,9 @@ class GeoAstra(W.VBox):
         self.up_img.observe(self._safe(self.go, self._on_own), "value")
         self.go.on_click(self._safe(self.go, lambda: self.run(interactive=True)))
         self.grid_button.on_click(self._safe(self.grid_button, lambda: self.export_1m(interactive=True)))
+        self.cells.observe(self._toggle_cells, "value")
+        self.map.observe(self._draw_cells, names=["bounds", "zoom"])
+        self.right_grid.observe(lambda c: self._look(SLIDER) if self.view.value == SLIDER else None, "value")
         self.view.observe(lambda c: c["new"] and self._look(c["new"]), "value")
         self.save.on_click(self._safe(self.save, self.download))
         self.basemap.observe(self._on_basemap, "value")
@@ -643,7 +665,7 @@ class GeoAstra(W.VBox):
         import asyncio
 
         while True:
-            tasks = [self._job.task, self.events._job.task, self.events._refresh, self.events._drawing]
+            tasks = [self._job.task, self._swir_job.task, self.events._job.task, self.events._refresh, self.events._drawing]
             active = [task for task in tasks if task is not None and not task.done()]
             if not active:
                 if self.events._pending and not self.events._pending.cancelled():
@@ -655,6 +677,9 @@ class GeoAstra(W.VBox):
     def cancel(self):
         """Stop pending map operations. Already running network reads may finish in the background."""
         self._job.cancel()
+        if self._swir_job.task:
+            self._swir_job.cancel()
+            self._swir_failed(None)
         self.events.cancel()
         self._say("Stopped. Choose an image or try again.", GREY)
         self.events._say("Stopped. Press Find to try again.", GREY)
@@ -739,10 +764,11 @@ class GeoAstra(W.VBox):
         )
 
     def _opacity(self, value):
-        for k in (LOW, HIGH):
+        for k in (LOW, HIGH, GRID):
             if k in self._layers:
                 self._layers[k].opacity = value
         self.events.opacity(value)
+        self._draw_cells()
 
     def _centre(self):
         self.lat.value, self.lon.value = [round(x, 6) for x in self.map.center]
@@ -770,29 +796,46 @@ class GeoAstra(W.VBox):
             raise ValueError("Load or show an image first.")
         now = self._now
         if side is None:
-            side = "right" if self.view.value in (HIGH, SLIDER) else "left"
-        if side in ("right", "after", "estimate", "2.5 m"):
-            if "sharp" not in self.files:
-                raise ValueError("Run super-resolution first, or choose the original image.")
-            with core.rasterio.open(self.files["sharp"]) as src:
+            side = "right" if self.view.value in (HIGH, GRID, SLIDER) else "left"
+        if side in ("right", "after"):
+            side = self.view.value if self.view.value in (HIGH, GRID) else self.right_grid.value
+        if side in ("estimate", HIGH, "grid", GRID):
+            is_grid = side in ("grid", GRID)
+            path = self.grid_1m if is_grid else self.files.get("sharp")
+            if not path:
+                raise ValueError("Export the 1 m grid first." if is_grid else
+                                 "Run super-resolution first, or choose the original image.")
+            with core.rasterio.open(path) as src:
                 window = None
                 if point is not None:
                     r, c = raster._pixel(src.crs, src.transform, point, src.shape)
                     window = raster.Window(c, r, 1, 1)
                 result = raster._read(src, window)
-            result.label = "2.5 m estimate"
+            if not is_grid:
+                result.label = "2.5 m estimate"
             return result
-        if side not in ("left", "before", "original", "10 m"):
-            raise ValueError("Choose left for original or right for estimate.")
-        data, grid = now["lr"], now["t"]
+        if side not in ("left", "before", "original", LOW, "swir"):
+            raise ValueError("Choose left, right, 10 m, 2.5 m, 1 m or swir.")
+        data, grid, swir = now["lr"], now["t"], now.get("swir")
         if point is not None:
             r, c = raster._pixel(now["crs"], grid, point, data.shape)
             grid = grid * core.Affine.translation(c, r)
             data = data[:, r:r+1, c:c+1]
+            if swir is not None:
+                swir = swir[r:r+1, c:c+1]
+        if side == "swir":
+            if swir is None:
+                raise ValueError(now.get("swir_status", "This image has no SWIR band."))
+            return raster.Image(swir.copy(), now["crs"], grid, "swir", units="reflectance",
+                                tags={**now["info"], "NATIVE_SPACING_M": 20, "RESAMPLING": "nearest"},
+                                label="SWIR · B11 (20 m) on 10 m grid")
         data = data.copy()
         data[:, (data == 0).any(axis=0)] = np.nan
-        return raster.Image(data, now["crs"], grid, core.NAMES, units="reflectance",
-                            tags=now["info"], label="10 m original")
+        result = raster.Image(data, now["crs"], grid, core.NAMES, units="reflectance",
+                              tags=now["info"], label="10 m original")
+        result._swir = swir
+        result._validation = now.get("validation", {})
+        return result
 
     def bands(self, side=None):
         return self.image(side).bands()
@@ -800,19 +843,52 @@ class GeoAstra(W.VBox):
     def to_numpy(self, band=None, *, side=None):
         return self.image(side).to_numpy(band)
 
+    def inspect(self, lat, lon, side=None):
+        """Read one visible sample. For comparisons, analyze the underlying observation."""
+        visible = self.image(side, point=(lat, lon))
+        report = visible.inspect(lat, lon)
+        if self._now and not self.events.event:
+            if visible.label == "2.5 m estimate" or visible.tags.get("GEOASTRA_RESAMPLING"):
+                source = self.image("original", point=(lat, lon)).inspect(lat, lon)
+                for key in ("spectrum", "indices", "land_cover", "validation", "auxiliary"):
+                    report[key] = source[key]
+                report["original"] = True
+            report["swir_status"] = self._now.get("swir_status")
+        return report
+
+    def validate_land_cover(self, points, column="class"):
+        """Check the current scene against independent, labelled reference points."""
+        if not self._now or self.events.event:
+            raise ValueError("Load a 10 m reflectance image first.")
+        if self._swir_job.task:
+            raise ValueError("Wait for SWIR to load before validating.")
+        original = self.image("original")
+        table = original.validate_land_cover(points, column)
+        self._now["validation"] = original._validation
+        self._refresh_readout()
+        return table
+
+    def _refresh_readout(self):
+        if self._last_click and self.inspect_button.value and not self.events.event:
+            self._inspect(type="click", coordinates=self._last_click)
+
     def _reset_readout(self):
+        self._last_click = None
         self.readout.value = "Click a pixel to read its bands." if self.inspect_button.value else ""
 
     def _inspect_state(self, enabled):
         _show(self.readout, enabled)
         self._reset_readout()
+        if (enabled and not self.events.event and self._now and "swir_key" in self._now
+                and "swir" not in self._now and not self._swir_job.task):
+            self._load_swir(self._now["swir_key"])
         if enabled and (self._now or self.events.event):
             self._pane(None)
 
     def _inspect(self, **event):
         if not self.inspect_button.value or event.get("type") != "click":
             return
-        lat, lon = event["coordinates"]
+        self._last_click = lat, lon = event["coordinates"]
         side = None
         if self.swipe.panes:
             bounds = self.map.bounds
@@ -824,8 +900,7 @@ class GeoAstra(W.VBox):
         try:
             if not self.opacity.value:
                 raise ValueError("Increase image opacity to inspect a pixel.")
-            data = self.image(side, point=(lat, lon))
-            self.readout.value = data._readout(lat, lon)
+            self.readout.value = inspector.render(self.inspect(lat, lon, side))
         except (ValueError, OSError, core.rasterio.errors.RasterioError) as exc:
             self.readout.value = escape(str(exc)[:180])
 
@@ -834,6 +909,7 @@ class GeoAstra(W.VBox):
         self.events.close()
         self._clear_images()
         self._cache.clear()
+        self._swir_cache.clear()
         self.events._cache.clear()
         self.draw.clear()
         self._drop("area")
@@ -857,7 +933,7 @@ class GeoAstra(W.VBox):
         self.map.add(layer)
 
     def _drop(self, name):
-        if name in (LOW, HIGH):
+        if name in (LOW, HIGH, GRID):
             self._no_slider()
         old = self._layers.pop(name, None)
         if old is not None and old in self.map.layers:
@@ -868,27 +944,70 @@ class GeoAstra(W.VBox):
         if "ss_low" in self.swipe.panes:
             self.swipe.hide()
 
+    def _set_views(self, prefer):
+        outputs = [name for name in (HIGH, GRID) if name in self._layers]
+        self.view.options = [SLIDER, LOW, *outputs, HIDE] if outputs else [LOW, HIDE]
+        self.right_grid.value = prefer if prefer in outputs else next(iter(outputs), HIGH)
+        self.compare(SLIDER if prefer in outputs else LOW)
+
     def _look(self, what):
         self._reset_readout()
-        low, high = self._layers.get(LOW), self._layers.get(HIGH)
-        self._no_slider()
-        if low is not None:
-            low.visible = what in (LOW, SLIDER)
-        if high is not None:
-            high.visible = what in (HIGH, SLIDER)
-        if what == SLIDER and low is not None and high is not None:
-            self.swipe.show("ss_low", "ss_high", "Before · 10 m", "After · 2.5 m estimate")
+        right = self.right_grid.value
+        both = what == SLIDER and HIGH in self._layers and GRID in self._layers
+        _show(self.right_grid, both)
+        _show(self.cells, what == GRID or (what == SLIDER and right == GRID))
+        for name in (LOW, HIGH, GRID):
+            if name in self._layers:
+                self._layers[name].visible = what == name or (what == SLIDER and name in (LOW, right))
+        after = "1 m grid" if right == GRID else "2.5 m estimate"
+        if what == SLIDER and LOW in self._layers and right in self._layers:
+            self.swipe.show("ss_low", "ss_high", "Before · 10 m", f"After · {after}")
+        else:
+            self._no_slider()
         self.view_msg.value = {
-            SLIDER: "<b>Before</b> · 10 m &nbsp; | &nbsp; <b>After</b> · 2.5 m estimate",
+            SLIDER: "<b>Before</b> 10 m &nbsp; <b>After</b>" + ("" if both else f" {after}"),
             LOW: "<b>Before</b> · Original 10 m",
             HIGH: "<b>After</b> · Estimated 2.5 m grid",
+            GRID: "<b>1 m grid</b> · Repeated 10 m values",
             HIDE: "The image is hidden.",
         }[what]
+        self._draw_cells()
 
-    def compare(self, what=SLIDER):
-        """ "Slider", "10 m", "2.5 m" or "Hide"."""
+    def _toggle_cells(self, change):
+        if change["new"] and self._now and self.map.zoom < 20:
+            self.map.zoom = 21
+        self._draw_cells()
+
+    def _draw_cells(self, change=None):
+        """Two clipped polylines follow the map. Divider movement stays entirely local."""
+        enabled = (self._now and GRID in self._layers and self._layers[GRID].visible
+                   and self.cells.value and self.opacity.value)
+        if not enabled and change is not None and change.get("owner") is self.map:
+            return
+        self.cells.description = "Hide cells" if enabled else "Show cells"
+        lines = ([], [])
+        if enabled and self.map.zoom >= 20 and len(self.map.bounds) == 2:
+            try:
+                lines = _outlines(self._now["crs"], self._now["t"], self._now["lr"].shape[1:], self.map.bounds)
+            except (ValueError, OverflowError, core.rasterio.errors.RasterioError):
+                pass  # Bounds can cross the projection domain during a pan.
+        for name, pane, paths in (("10 m cells", "ss_low", lines[0]), ("1 m cells", "ss_high", lines[1])):
+            if not paths or (pane == "ss_low" and self.view.value != SLIDER):
+                self._drop(name)
+            elif name in self._layers:
+                self._layers[name].locations = paths
+            else:
+                self._put(name, L.Polyline(locations=paths, name=name, pane=pane, weight=1,
+                                           color="#fff3b0", opacity=0.65, fill=False, pointer_events="none"))
+
+    def compare(self, what=SLIDER, *, right=None):
+        """Show one layer or compare 10 m to a created output with right="1 m" or "2.5 m"."""
         if what not in self.view.options:
             raise ValueError(f"Please choose one of: {', '.join(self.view.options)}.")
+        if right is not None:
+            if what != SLIDER or right not in (HIGH, GRID) or right not in self._layers:
+                raise ValueError("Select Slider and make the requested output first.")
+            self.right_grid.value = right
         if self.view.value == what:
             self._look(what)
         else:
@@ -902,13 +1021,16 @@ class GeoAstra(W.VBox):
                 bounds=box,
                 name=name,
                 opacity=self.opacity.value,
-                pane="ss_high" if name == HIGH else "ss_low",
+                pane="ss_high" if name in (HIGH, GRID) else "ss_low",
             ),
         )
         return box
 
     def _clear_images(self):
         self._job.cancel()
+        self._swir_job.cancel()
+        self.cells.value = False
+        self._drop(GRID)
         self._drop(LOW)
         self._drop(HIGH)
         self._now, self.files, self.audit, self._bounds = None, {}, {}, None
@@ -942,8 +1064,7 @@ class GeoAstra(W.VBox):
         )
         _show(self.summary, True)
         self.grid_button.disabled = False
-        self.view.options = [LOW, HIDE]
-        self.compare(LOW)
+        self._set_views(LOW)
         _show(self.compare_box, True)
         return box
 
@@ -1159,7 +1280,9 @@ class GeoAstra(W.VBox):
 
     def _loaded(self, i, key, data, meta, preview):
         if key not in self._cache and len(self._cache) >= 3:
-            self._cache.pop(next(iter(self._cache)))
+            oldest = next(iter(self._cache))
+            self._cache.pop(oldest)
+            self._swir_cache.pop(oldest, None)
         self._cache[key] = data
         lr, crs, t = data
         date = escape(str(i["date"])[:10])
@@ -1174,6 +1297,43 @@ class GeoAstra(W.VBox):
         self._show_original(lr, crs, t, info, str(datetime.date.fromisoformat(date)), i["date"], preview)
         self.open_section(None)
         self._say(f"Loaded {date}. Review the original or choose another scene.", GREEN)
+
+        if callable(getattr(self.source, "fetch_swir", None)):
+            self._load_swir(key)
+
+    def _swir_failed(self, exc):
+        if self._now:
+            self._now["swir_status"] = "B11 unavailable · NDBI needs SWIR."
+            self._refresh_readout()
+
+    def _load_swir(self, key):
+        now = self._now
+        now["swir_key"] = key
+        if key in self._swir_cache:
+            now["swir"] = self._swir_cache[key]
+            return
+        now["swir_status"] = "Loading SWIR (B11)…"
+        shape = now["lr"].shape[1:]
+
+        def fetch(_):
+            band = self.source.fetch_swir(key[0], now["crs"], now["t"], shape)
+            if np.shape(band) != shape:
+                raise ValueError("B11 does not match the scene grid.")
+            band = np.ma.asarray(band, dtype="float32").filled(np.nan)
+            return np.where((now["lr"] > 0).all(axis=0), band, np.nan)
+
+        def ready(band):
+            if self._now is now:
+                self._swir_cache[key] = now["swir"] = band
+                now.pop("swir_status", None)
+                now.pop("validation", None)
+                self._refresh_readout()
+
+        try:
+            self._swir_job.start("Loading SWIR…", fetch, ready, timeout=60)
+        except Exception as exc:
+            # Synchronous scripts also keep RGB-NIR if optional B11 is missing.
+            self._swir_failed(exc)
 
     def use_image(self, path, *, encoding="auto"):
         """Use a local 10 m RGB-NIR GeoTIFF."""
@@ -1223,6 +1383,12 @@ class GeoAstra(W.VBox):
 
         def ready(result):
             self.grid_1m, self.grid_1m_checks = result
+            # A verified nearest-neighbour copy has the exact same colour at every
+            # location. Reuse its bounded preview and sample the file only on click.
+            original_layer = self._layers[LOW]
+            self._overlay(GRID, original_layer.url, original_layer.bounds)
+            self._set_views(GRID)
+            self.look_at(*original_layer.bounds[0], *original_layer.bounds[1], closer=16)
             path = Path(self.grid_1m).resolve()
             if path.is_relative_to(Path.cwd()):
                 href = quote(path.relative_to(Path.cwd()).as_posix())
@@ -1236,6 +1402,7 @@ class GeoAstra(W.VBox):
             _show(self.grid_note, False)
             _show(self.grid_result, True)
             if interactive:
+                self.open_panel(False)
                 try:
                     from google.colab import files
                 except ImportError:
@@ -1257,8 +1424,7 @@ class GeoAstra(W.VBox):
         self.go.disabled = True
         self._drop(HIGH)
         self.files, self.audit = {}, {}
-        self.view.options = [LOW, HIDE]
-        self.compare(LOW)
+        self._set_views(LOW)
         _show(self.save, False)
         self._reset_review()
         self.bar.value = 0
@@ -1372,8 +1538,7 @@ class GeoAstra(W.VBox):
         self.files, self.audit, preview, start = result
         checks, proxy = self.audit["checks"], self.audit["reduced_resolution"]
         box = self._overlay(HIGH, *preview)
-        self.view.options = [SLIDER, LOW, HIGH, HIDE]
-        self.compare(SLIDER)
+        self._set_views(HIGH)
         _show(self.save, True)
         _show(self.verify_button, True)
         self.look_at(*box[0], *box[1], closer=16)

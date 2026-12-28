@@ -4,6 +4,7 @@ from base64 import b64encode
 from contextlib import nullcontext
 from html import escape
 from io import BytesIO
+from pathlib import Path
 
 import numpy as np
 import rasterio
@@ -11,11 +12,16 @@ from rasterio.transform import rowcol
 from rasterio.warp import reproject, transform, transform_bounds
 from rasterio.windows import Window
 
+from . import inspector
+
 _MEANINGS = {
     "red": "Visible red light",
     "green": "Visible green light",
     "blue": "Visible blue light",
     "nir": "Near-infrared light, useful for vegetation",
+    "b11": "Shortwave infrared light (Sentinel-2)",
+    "swir": "Shortwave infrared light",
+    "ndbi": "Normalized difference built-up index",
     "ndvi": "Normalized difference vegetation index",
     "ndwi": "Normalized difference water index",
     "alpha": "Opacity mask",
@@ -51,6 +57,8 @@ class Image:
         self.date = self.tags.get("DATE") or self.tags.get("Date (UTC)") or ""
         self._data = data.astype(np.result_type(data.dtype, np.float32), copy=False).filled(np.nan)
         self.shape = self._data.shape
+        self._swir = None
+        self._validation = {}
         if np.isinf(self._data).any():
             self._data = np.where(np.isfinite(self._data), self._data, np.nan)
 
@@ -88,10 +96,28 @@ class Image:
 
     def sample(self, lat, lon):
         """Read a pixel at latitude, longitude in degrees. Outside the image returns NaN."""
-        x, y = transform("EPSG:4326", self.crs, [lon], [lat])
-        r, c = rowcol(self.transform, x[0], y[0])
-        inside = 0 <= r < self.shape[1] and 0 <= c < self.shape[2]
-        return {name: float(a[r, c]) if inside else np.nan for name, a in zip(self.names, self._data)}
+        try:
+            r, c = _pixel(self.crs, self.transform, (lat, lon), self.shape)
+        except ValueError:
+            return dict.fromkeys(self.names, np.nan)
+        return {name: float(a[r, c]) for name, a in zip(self.names, self._data)}
+
+    def inspect(self, lat, lon):
+        """Return pixel values, reflectance indices, spectrum and a possible land-cover class."""
+        try:
+            r, c = _pixel(self.crs, self.transform, (lat, lon), self.shape)
+        except ValueError:
+            r = c = None
+        values = {name: float(a[r, c]) if r is not None else np.nan
+                  for name, a in zip(self.names, self._data)}
+        report = inspector.describe(self, r, c)
+        return dict(values=values, units=self.units, lat=lat, lon=lon, label=self.label,
+                    date=self.date, auxiliary=self._swir is not None and "swir" in report["spectrum"],
+                    **report)
+
+    def validate_land_cover(self, points, column="class"):
+        """Check class precision against independent reference points in a GeoDataFrame."""
+        return inspector.validate(self, points, column)
 
     def sample_points(self, points):
         """Append band columns to a copy of a GeoDataFrame of points, keeping its CRS and index."""
@@ -188,8 +214,8 @@ class Image:
 
         m = L.Map(layout=W.Layout(height="540px", width="100%"), max_zoom=22)
         layer = self.add_to(m, band=band)
-        readout = W.HTML(layout=W.Layout(padding="6px 10px", max_width="min(80vw,480px)",
-                                         max_height="160px", overflow="auto"))
+        readout = W.HTML(layout=W.Layout(padding="6px 10px", max_width="min(80vw,400px)",
+                                         max_height="245px", overflow="auto"))
         readout.value = f"<b>{escape(layer.name)}</b> · Click the image to inspect its bands."
         m.add(L.WidgetControl(widget=readout, position="bottomleft"))
 
@@ -202,16 +228,7 @@ class Image:
         return m
 
     def _readout(self, lat, lon):
-        values = self.sample(lat, lon)
-        if not any(np.isfinite(v) for v in values.values()):
-            return "No valid pixel here."
-        def describe(name, value, unit):
-            number = "No data" if not np.isfinite(value) else (
-                f"{value:.4f}" if unit == "reflectance" else f"{value:.8g}")
-            return f"<b>{escape(name)}</b> {number}"
-        fields = [describe(k, v, u) for (k, v), u in zip(values.items(), self.units)]
-        context = " · ".join(escape(str(x)) for x in (self.label, self.date, *dict.fromkeys(self.units)) if x)
-        return f"{context}<br>{lat:.6f}, {lon:.6f}<br>" + " · ".join(fields)
+        return inspector.render(self.inspect(lat, lon))
 
 
 def _pixel(crs, grid, point, shape):
@@ -281,6 +298,13 @@ def show(source=None, *, band=None, side=None):
     if obj is None:
         from . import Map
         return Map()
+    # Reuse the active export's map, its SWIR and bounded preview. A separately
+    # opened file remains a standalone image, without guessed companion bands.
+    if (band is None and side is None and isinstance(obj, (str, Path))
+            and getattr(_active, "grid_1m", None) and not _active.events.event
+            and Path(obj) == Path(_active.grid_1m) and Path(obj).is_file()):
+        _active.compare("Slider", right="1 m")
+        return _active.show()
     if hasattr(obj, "image") and band is None and side is None:
         return obj.show()
     return image(obj, side=side).show(band=band)

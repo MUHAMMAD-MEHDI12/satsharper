@@ -42,6 +42,33 @@ _TAGS = {
 }
 
 
+def _outlines(crs, t, shape, bounds):
+    """Project only the visible grid lines, with a small pan margin. Never expand the raster."""
+    from rasterio.warp import transform, transform_bounds
+
+    (south, west), (north, east) = bounds
+    left, bottom, right, top = transform_bounds("EPSG:4326", crs, west, south, east, north)
+    # The exporter requires a north-up, 10 m source.
+    c0, r0 = (left - t.c) / t.a, (top - t.f) / t.e
+    c1, r1 = (right - t.c) / t.a, (bottom - t.f) / t.e
+    x0, y0 = max(0, int(np.floor(c0)) - 2), max(0, int(np.floor(r0)) - 2)
+    x1, y1 = min(shape[1], int(np.ceil(c1)) + 2), min(shape[0], int(np.ceil(r1)) + 2)
+    if x0 >= x1 or y0 >= y1 or (x1 - x0 + y1 - y0) * _FACTOR > 1000:
+        # A zoom or pan can briefly supply the old, wider viewport.
+        return [], []
+
+    def lines(n):
+        xs = t.c + t.a * np.arange(x0 * n, x1 * n + 1) / n
+        ys = t.f + t.e * np.arange(y0 * n, y1 * n + 1) / n
+        x = np.r_[np.repeat(xs, 2), np.tile(xs[[0, -1]], len(ys))]
+        y = np.r_[np.tile(ys[[0, -1]], len(xs)), np.repeat(ys, 2)]
+        lon, lat = transform(crs, "EPSG:4326", x, y)
+        points = list(zip(lat, lon))
+        return [points[i:i+2] for i in range(0, len(points), 2)]
+
+    return lines(1), lines(_FACTOR)
+
+
 @contextmanager
 def _source(source):
     if isinstance(source, Image):

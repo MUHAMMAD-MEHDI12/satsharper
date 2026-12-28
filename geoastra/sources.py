@@ -73,8 +73,8 @@ def search_place(text, limit=6):
 BAD = (0, 1, 3, 8, 9, 10)
 
 
-def calibration(xml: bytes, baseline: str) -> tuple[float, list[float]]:
-    """Read L2A metadata per band, in B04, B03, B02, B08 order."""
+def calibration(xml: bytes, baseline: str, band_ids=(3, 2, 1, 7)) -> tuple[float, list[float]]:
+    """Read L2A metadata by zero-based band_id. Default order is B04, B03, B02, B08."""
     from defusedxml.ElementTree import fromstring
     from xml.etree.ElementTree import ParseError
 
@@ -82,7 +82,7 @@ def calibration(xml: bytes, baseline: str) -> tuple[float, list[float]]:
         root = fromstring(xml)
         q = float(root.findtext(".//{*}BOA_QUANTIFICATION_VALUE"))
         offsets = {int(e.attrib["band_id"]): float(e.text) for e in root.findall(".//{*}BOA_ADD_OFFSET")}
-        values = [offsets[i] for i in (3, 2, 1, 7)] if offsets or float(baseline) >= 4 else [0.0] * 4
+        values = [offsets[i] for i in band_ids] if offsets or float(baseline) >= 4 else [0.0] * len(band_ids)
         if not np.isfinite([q, *values]).all() or q <= 0:
             raise ValueError()
         return q, values
@@ -178,13 +178,28 @@ class EarthEngine:
         img = img.updateMask(self._valid(img).And(img.select("cs_cdf").gte(0.6)))
         p = img.select("B4").projection().getInfo()
         w, h, t = make_grid(geom, p["crs"], p["transform"])
-        raw = self.ee.data.computePixels(
+        raw = self._pixels(img.select(BANDS), p["crs"], t, w, h)
+        return read_low_res(raw, encoding="scaled")
+
+    def fetch_swir(self, image_id, crs, t, shape):
+        """Request the same acquisition on the visible grid, using EE's nearest neighbour default."""
+        band = self.ee.Image(f"{COLLECTION}/{image_id}").select("B11")
+        raw = self._pixels(band, str(crs), t, shape[1], shape[0])
+        with rasterio.io.MemoryFile(raw) as data, data.open() as src:
+            if src.crs != crs or not src.transform.almost_equals(t) or src.shape != shape:
+                raise ValueError("B11 returned on a different grid.")
+            swir = src.read(1).astype("float32") / 10000
+            swir[swir <= 0] = np.nan
+            return swir
+
+    def _pixels(self, image, crs, t, w, h):
+        return self.ee.data.computePixels(
             {
-                "expression": img.select(BANDS).unmask(0).toUint16(),
+                "expression": image.unmask(0).toUint16(),
                 "fileFormat": "GEO_TIFF",
                 "grid": {
                     "dimensions": {"width": w, "height": h},
-                    "crsCode": p["crs"],
+                    "crsCode": crs,
                     "affineTransform": {
                         "scaleX": t.a,
                         "shearX": 0,
@@ -196,7 +211,6 @@ class EarthEngine:
                 },
             }
         )
-        return read_low_res(raw, encoding="scaled")
 
 
 class OpenData:
@@ -216,6 +230,7 @@ class OpenData:
         import threading
 
         self.metadata = {}
+        self._python_hosts = set()
         self.items, self._token, self._time, self._lock = {}, None, 0, threading.Lock()
 
     def _ask(self, method, url, **k):
@@ -247,23 +262,32 @@ class OpenData:
         return href
 
     def _open(self, href):
-        signed = self._signed(href)
-        try:
-            return rasterio.open(signed)
-        except rasterio.errors.RasterioIOError as exc:
-            if "certificate" not in str(exc).lower():
-                raise
-            # Notebook runtimes may configure a Python-specific CA bundle.
-            # Read through Python's verified HTTPS transport in that case.
-            try:
-                import aiohttp
-                import fsspec
+        from urllib.parse import urlsplit
+        from .jobs import checkpoint
 
-                options = {"trust_env": True, "timeout": aiohttp.ClientTimeout(total=25, connect=6)}
-                fs = fsspec.filesystem("http", client_kwargs=options, block_size=524288)
-                return rasterio.open(signed, opener=fs)
-            except (ImportError, OSError, ValueError, rasterio.errors.RasterioError):
-                raise ValueError("Cannot open imagery. Check the local CA configuration.") from None
+        signed = self._signed(href)
+        host = urlsplit(signed).hostname if signed.startswith("https://") else None
+        if not host or host not in self._python_hosts:
+            try:
+                return rasterio.open(signed)
+            except rasterio.errors.RasterioIOError as exc:
+                # Some notebook networks block GDAL's initial range request or
+                # use a Python-specific CA bundle. Retry only remote HTTPS assets.
+                if not host or not any(message in str(exc).lower() for message in
+                                       ("certificate", "not recognized", "range downloading")):
+                    raise
+        checkpoint()
+        try:
+            import aiohttp
+            import fsspec
+
+            options = {"trust_env": True, "timeout": aiohttp.ClientTimeout(total=25, connect=6)}
+            fs = fsspec.filesystem("http", client_kwargs=options, block_size=524288)
+            dataset = rasterio.open(signed, opener=fs)
+        except (ImportError, OSError, ValueError, rasterio.errors.RasterioError):
+            raise rasterio.errors.RasterioIOError("Cannot read imagery over HTTPS. Retry or choose another scene.") from None
+        self._python_hosts.add(host)
+        return dataset
 
     def describe(self, image_id):
         return dict(self.metadata.get(image_id, {}))
@@ -288,7 +312,30 @@ class OpenData:
             "BOA offsets RGB-NIR": offsets,
             "Quality": "SCL excludes 0, 1, 3, 8, 9, 10",
         }
+        if "B11" in item["assets"]:
+            try:
+                _, (offset,) = calibration(response.content, baseline, (11,))
+                self.metadata[item["id"]]["B11 offset"] = offset
+            except ValueError:
+                pass  # Never guess SWIR calibration from a visible band.
         return q, offsets
+
+    def fetch_swir(self, image_id, crs, t, shape):
+        """Align native 20 m B11 to this 10 m crop, without creating new SWIR detail."""
+        from rasterio.warp import reproject
+
+        info = self.metadata[image_id]
+        q, offset = info["Quantification"], info["B11 offset"]
+        asset = self.items[image_id]["assets"]["B11"]["href"]
+        raw = np.zeros(shape, dtype="float32")
+        with rasterio.Env(**self.GDAL), self._open(asset) as src:
+            reproject(rasterio.band(src, 1), raw, src_nodata=0, dst_crs=crs,
+                      dst_transform=t, dst_nodata=0, resampling=rasterio.enums.Resampling.nearest)
+        raw[raw == 0] = np.nan
+        raw += offset
+        raw /= q
+        raw[raw <= 0] = np.nan
+        return raw
 
     def _clear(self, item, geom):
         from rasterio.windows import from_bounds

@@ -8,10 +8,10 @@ Compare before-and-after disaster imagery and explore Sentinel-2 surface reflect
 
 ## Start on a CPU
 
-Open the notebook above and run both cells. In a local notebook with Python 3.10 or newer, install with
+Open the notebook above and run both cells. In a local notebook with Python 3.10 or newer, install GeoAstra directly from the main branch. The URL uses the GitHub repository ID and works without Git installed.
 
 ```python
-%pip install -q -U git+https://github.com/MUHAMMAD-MEHDI12/satsharper.git
+%pip install -U "GeoAstra @ https://api.github.com/repositories/1514165302/zipball/main"
 ```
 
 ```python
@@ -77,7 +77,7 @@ Both dates must cover the map centre. Gaps are grey, and missing coverage clears
 **Upgrading from 0.2** changes the default to constrained bicubic. To use OpenSR, install its dependencies and select the AI method explicitly.
 
 ```python
-%pip install -q "GeoAstra[ai] @ git+https://github.com/MUHAMMAD-MEHDI12/satsharper.git"
+%pip install -q "GeoAstra[ai] @ https://api.github.com/repositories/1514165302/zipball/main"
 ```
 
 ```python

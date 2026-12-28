@@ -6,7 +6,7 @@ VS Code). This one is a single small widget. It lives as long as the map and onl
 try:
     import anywidget
 except ImportError:  # installed without its requirements
-    raise ImportError("SatSharper needs one more small package. Run: %pip install anywidget  and restart.") from None
+    raise ImportError("GeoAstra needs one more small package. Run: %pip install anywidget  and restart.") from None
 import traitlets
 
 _ESM = """
@@ -20,7 +20,7 @@ function render({ model, el }) {
   const pane = (n) => map.querySelector(".leaflet-" + n + "-pane");
 
   function build() {
-    const root = el.closest(".satsharper-map");
+    const root = el.closest(".geoastra-map");
     map = root && root.querySelector(".leaflet-container");
     if (!map) return false;
     map.querySelectorAll(".ss-swipe").forEach((x) => x.remove());      // never more than one
@@ -162,24 +162,24 @@ export default { render };
 """
 
 _CSS = """
-.satsharper-map button.ss-focus {position:absolute;right:10px;top:12px;width:42px;height:42px;z-index:1005;
+.geoastra-map button.ss-focus {position:absolute;right:10px;top:12px;width:42px;height:42px;z-index:1005;
   display:grid;place-items:center;cursor:pointer;background:#fff;color:#23363d;border-radius:5px;
   border:1px solid #15293218;box-shadow:0 1px 5px #15293236;padding:0}
-.satsharper-map .ss-focus:hover,.satsharper-map .ss-focus[aria-pressed=true] {background:#dbf1ee}
-.satsharper-map .ss-focused .leaflet-control:not(.leaflet-control-attribution) {display:none!important}
-.satsharper-map .ss-swipe button:focus-visible,.satsharper-map button.ss-focus:focus-visible {outline:3px solid #16827a}
+.geoastra-map .ss-focus:hover,.geoastra-map .ss-focus[aria-pressed=true] {background:#dbf1ee}
+.geoastra-map .ss-focused .leaflet-control:not(.leaflet-control-attribution) {display:none!important}
+.geoastra-map .ss-swipe button:focus-visible,.geoastra-map button.ss-focus:focus-visible {outline:3px solid #16827a}
 @container (max-width:550px) {
-  .satsharper-map .ss-swipe span {font-size:10px!important;padding:3px 5px!important}
+  .geoastra-map .ss-swipe span {font-size:10px!important;padding:3px 5px!important}
 }
-.satsharper-map .ss-swipe {position:absolute;top:0;bottom:0;width:34px;margin-left:-17px;z-index:650;cursor:ew-resize;touch-action:none;}
-.satsharper-map .ss-swipe::before {content:"";position:absolute;top:0;bottom:0;left:15.5px;width:3px;background:#FFCB57;box-shadow:0 0 4px #0006;}
-.satsharper-map .ss-swipe button {position:absolute;top:50%;left:-3px;width:40px;height:40px;margin-top:-20px;border-radius:50%;
+.geoastra-map .ss-swipe {position:absolute;top:0;bottom:0;width:34px;margin-left:-17px;z-index:650;cursor:ew-resize;touch-action:none;}
+.geoastra-map .ss-swipe::before {content:"";position:absolute;top:0;bottom:0;left:15.5px;width:3px;background:#FFCB57;box-shadow:0 0 4px #0006;}
+.geoastra-map .ss-swipe button {position:absolute;top:50%;left:-3px;width:40px;height:40px;margin-top:-20px;border-radius:50%;
   border:2px solid #FFCB57;background:#fff;cursor:ew-resize;padding:0;box-shadow:0 1px 6px #0007;}
-.satsharper-map .ss-swipe button::before {content:"\\2194";font:700 20px/34px system-ui,sans-serif;color:#102f41;}
-.satsharper-map .ss-swipe span {position:absolute;bottom:26px;white-space:nowrap;padding:6px 11px;border-radius:6px;pointer-events:none;
+.geoastra-map .ss-swipe button::before {content:"\\2194";font:700 20px/34px system-ui,sans-serif;color:#102f41;}
+.geoastra-map .ss-swipe span {position:absolute;bottom:26px;white-space:nowrap;padding:6px 11px;border-radius:6px;pointer-events:none;
   background:rgba(13,32,43,.92);color:#fff;font:600 13px/18px system-ui,sans-serif;box-shadow:0 1px 6px #04182640;}
-.satsharper-map .ss-swipe .ss-left {right:26px;}
-.satsharper-map .ss-swipe .ss-right {left:26px;}
+.geoastra-map .ss-swipe .ss-left {right:26px;}
+.geoastra-map .ss-swipe .ss-right {left:26px;}
 """
 
 

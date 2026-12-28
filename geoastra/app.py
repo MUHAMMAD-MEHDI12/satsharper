@@ -38,91 +38,91 @@ BASEMAPS = {
 }
 # The panel is always light, also when Colab or Jupyter is dark, so the text can be read.
 CSS = """<style>
-.satsharper { background:#fff; color:#1F2933; border-radius:6px; font-size:13px;
+.geoastra { background:#fff; color:#1F2933; border-radius:6px; font-size:13px;
   --jp-widgets-color:#1F2933; --jp-widgets-label-color:#1F2933; --jp-widgets-readout-color:#1F2933; --jp-widgets-font-size:13px;
   --jp-widgets-input-color:#1F2933; --jp-widgets-input-background-color:#fff; --jp-widgets-input-border-color:#AEB7C2;
   --jp-ui-font-color0:#111; --jp-ui-font-color1:#1F2933; --jp-ui-font-color2:#4A5563; --jp-content-font-color1:#1F2933;
   --jp-layout-color0:#fff; --jp-layout-color1:#fff; --jp-layout-color2:#E9EDF2; --jp-layout-color3:#C9D1DB; --jp-border-color1:#AEB7C2; }
-.satsharper input, .satsharper select { color:#1F2933 !important; background-color:#fff !important; color-scheme:light; }
-.satsharper .widget-html-content, .satsharper .widget-label { color:#1F2933; line-height:1.4 !important; }
-.satsharper .ss-head { background:#EAF2FB !important; color:#17638A !important; text-align:left; font-weight:600; }
-.satsharper .ss-plain { background:#E9EDF2 !important; color:#1F2933 !important; }
-.satsharper .ss-go { background:#007465 !important; color:#fff !important; font-weight:600; font-size:14px; }
-.satsharper .ss-blue { background:#17638A !important; color:#fff !important; }
-.satsharper .widget-toggle-button { background:#E9EDF2 !important; color:#1F2933 !important; }
-.satsharper .widget-toggle-button.mod-active { background:#17638A !important; color:#fff !important; }
-.satsharper button:disabled { opacity:.45; }
-.satsharper-map .leaflet-bar a { background-color:#fff !important; color:#1F2933 !important; }
- .satsharper-map .satsharper {
+.geoastra input, .geoastra select { color:#1F2933 !important; background-color:#fff !important; color-scheme:light; }
+.geoastra .widget-html-content, .geoastra .widget-label { color:#1F2933; line-height:1.4 !important; }
+.geoastra .ss-head { background:#EAF2FB !important; color:#17638A !important; text-align:left; font-weight:600; }
+.geoastra .ss-plain { background:#E9EDF2 !important; color:#1F2933 !important; }
+.geoastra .ss-go { background:#007465 !important; color:#fff !important; font-weight:600; font-size:14px; }
+.geoastra .ss-blue { background:#17638A !important; color:#fff !important; }
+.geoastra .widget-toggle-button { background:#E9EDF2 !important; color:#1F2933 !important; }
+.geoastra .widget-toggle-button.mod-active { background:#17638A !important; color:#fff !important; }
+.geoastra button:disabled { opacity:.45; }
+.geoastra-map .leaflet-bar a { background-color:#fff !important; color:#1F2933 !important; }
+ .geoastra-map .geoastra {
   font-family: system-ui, sans-serif; border-radius: 14px; box-shadow: 0 3px 20px #0a28302b;
   border: 1px solid #d2e1e6; overflow: hidden; max-width: min(80vw,396px);
 }
-.satsharper-map .satsharper button {border-radius:7px;transition:background-color .13s,filter .13s;font-size:13px;}
-.satsharper-map .satsharper button:hover { filter:brightness(.95); }
-.satsharper-map .satsharper button:focus-visible {outline:2px solid #117da1;outline-offset:-2px}
-.satsharper-map .satsharper input:not([type=checkbox]),.satsharper-map .satsharper select {
+.geoastra-map .geoastra button {border-radius:7px;transition:background-color .13s,filter .13s;font-size:13px;}
+.geoastra-map .geoastra button:hover { filter:brightness(.95); }
+.geoastra-map .geoastra button:focus-visible {outline:2px solid #117da1;outline-offset:-2px}
+.geoastra-map .geoastra input:not([type=checkbox]),.geoastra-map .geoastra select {
   border:1px solid #c1d2db; border-radius:6px; padding-inline:8px; min-width:0; }
-.satsharper .ss-top {background:#102f41 !important;color:white !important;text-align:left;
+.geoastra .ss-top {background:#102f41 !important;color:white !important;text-align:left;
   font-size:15px !important;font-weight:650;padding-inline:13px;letter-spacing:.15px}
-.satsharper .ss-head {background:#eff5f7 !important;color:#143b4d !important;padding-left:10px}
-.satsharper .ss-plain {background:#e7eff2 !important;color:#153749 !important;}
-.satsharper .ss-head i,.satsharper .ss-top i {margin-right:8px}
-.satsharper .ss-stat {background:#e8f6f3;border-left:3px solid #007465;padding:7px 10px;border-radius:5px;
+.geoastra .ss-head {background:#eff5f7 !important;color:#143b4d !important;padding-left:10px}
+.geoastra .ss-plain {background:#e7eff2 !important;color:#153749 !important;}
+.geoastra .ss-head i,.geoastra .ss-top i {margin-right:8px}
+.geoastra .ss-stat {background:#e8f6f3;border-left:3px solid #007465;padding:7px 10px;border-radius:5px;
   color:#174940;font-variant-numeric:tabular-nums;}
-.satsharper .widget-html-content {white-space:normal;overflow-wrap:anywhere;}
-.satsharper-map .satsharper .widget-toggle-buttons {margin:0;}
-.satsharper-map .satsharper .widget-toggle-buttons button {margin:2px 1px;}
-.satsharper-map .satsharper .widget-label {font-size:12px;font-weight:500;text-align:left;}
-.satsharper-map .satsharper .widget-button,.satsharper-map .satsharper .widget-html,
-.satsharper-map .satsharper .widget-hbox,.satsharper-map .satsharper .widget-vbox {flex-shrink:0}
-.satsharper-map .leaflet-widgetcontrol:has(.satsharper) {border:0;box-shadow:none;background:transparent;}
-.satsharper-map .leaflet-bar {border-radius:8px;overflow:hidden}
-.satsharper-map .leaflet-container {font-family:system-ui,sans-serif;background:#dce7e9;}
-.satsharper-map .leaflet-container {container-type:inline-size;}
-.satsharper-map .leaflet-control .ss-icon {
+.geoastra .widget-html-content {white-space:normal;overflow-wrap:anywhere;}
+.geoastra-map .geoastra .widget-toggle-buttons {margin:0;}
+.geoastra-map .geoastra .widget-toggle-buttons button {margin:2px 1px;}
+.geoastra-map .geoastra .widget-label {font-size:12px;font-weight:500;text-align:left;}
+.geoastra-map .geoastra .widget-button,.geoastra-map .geoastra .widget-html,
+.geoastra-map .geoastra .widget-hbox,.geoastra-map .geoastra .widget-vbox {flex-shrink:0}
+.geoastra-map .leaflet-widgetcontrol:has(.geoastra) {border:0;box-shadow:none;background:transparent;}
+.geoastra-map .leaflet-bar {border-radius:8px;overflow:hidden}
+.geoastra-map .leaflet-container {font-family:system-ui,sans-serif;background:#dce7e9;}
+.geoastra-map .leaflet-container {container-type:inline-size;}
+.geoastra-map .leaflet-control .ss-icon {
   min-width:40px;color:#23363d !important;background-color:#fff !important;
   border:1px solid #15293218;border-radius:5px;box-shadow:0 1px 5px #15293236;
   padding:0 !important;background-repeat:no-repeat!important;background-position:center!important;
   background-size:21px 21px!important;font-size:0!important;
 }
-.satsharper-map .ss-icon:hover,.satsharper-map .ss-icon.ss-active {background-color:#dbf1ee !important;}
-.satsharper-map .ss-icon:focus-visible {outline:2px solid #097c77;outline-offset:-3px;}
-.satsharper-map .ss-tools {overflow:visible!important;}
-.satsharper-map .ss-tools .ss-actions {margin-right:51px!important}
-.satsharper-map .ss-sticky {position:sticky;top:-10px;z-index:1;background:white;gap:4px}
-.satsharper-map .ss-sticky button {padding-inline:2px!important}
-.satsharper-map .ss-sticky button:last-child {font-size:19px!important}
-.satsharper-map .ss-compare {position:relative}
-.satsharper-map .ss-compare > .widget-html:first-child {padding-right:32px;box-sizing:border-box}
-.satsharper-map .ss-mini {position:absolute;right:7px;top:5px;font-size:19px!important;padding:0}
-.satsharper-map .ss-compare.ss-folded {padding:2px!important;width:42px!important;height:42px}
-.satsharper-map .ss-folded > :not(.ss-mini) {display:none!important}
-.satsharper-map .ss-folded .ss-mini {inset:0;margin:auto!important;height:100%!important;width:100%!important}
-.satsharper-map .ss-popover select {text-overflow:ellipsis}
-.satsharper-map .ss-popover .widget-select > select {height:100%}
-.satsharper-map .ss-popover {max-height:min(535px,calc(100vh - 94px))!important}
-.satsharper-map .leaflet-top:has(.ss-tools) {z-index:1002}
-.satsharper-map .ss-tools, .satsharper-map .leaflet-control:has(.ss-tools) {pointer-events:none}
-.satsharper-map .ss-tools .ss-icon,.satsharper-map .ss-tools .ss-popover {pointer-events:auto}
-.satsharper-map .ss-popover {padding:10px;max-width:min(78vw,306px);border-radius:9px;}
-.satsharper-map .ss-title {font-size:15px;font-weight:700;color:#102f41;padding:4px 1px 7px;}
-.satsharper-map .ss-metric {display:flex;justify-content:space-between;gap:8px;align-items:baseline;
+.geoastra-map .ss-icon:hover,.geoastra-map .ss-icon.ss-active {background-color:#dbf1ee !important;}
+.geoastra-map .ss-icon:focus-visible {outline:2px solid #097c77;outline-offset:-3px;}
+.geoastra-map .ss-tools {overflow:visible!important;}
+.geoastra-map .ss-tools .ss-actions {margin-right:51px!important}
+.geoastra-map .ss-sticky {position:sticky;top:-10px;z-index:1;background:white;gap:4px}
+.geoastra-map .ss-sticky button {padding-inline:2px!important}
+.geoastra-map .ss-sticky button:last-child {font-size:19px!important}
+.geoastra-map .ss-compare {position:relative}
+.geoastra-map .ss-compare > .widget-html:first-child {padding-right:32px;box-sizing:border-box}
+.geoastra-map .ss-mini {position:absolute;right:7px;top:5px;font-size:19px!important;padding:0}
+.geoastra-map .ss-compare.ss-folded {padding:2px!important;width:42px!important;height:42px}
+.geoastra-map .ss-folded > :not(.ss-mini) {display:none!important}
+.geoastra-map .ss-folded .ss-mini {inset:0;margin:auto!important;height:100%!important;width:100%!important}
+.geoastra-map .ss-popover select {text-overflow:ellipsis}
+.geoastra-map .ss-popover .widget-select > select {height:100%}
+.geoastra-map .ss-popover {max-height:min(535px,calc(100vh - 94px))!important}
+.geoastra-map .leaflet-top:has(.ss-tools) {z-index:1002}
+.geoastra-map .ss-tools, .geoastra-map .leaflet-control:has(.ss-tools) {pointer-events:none}
+.geoastra-map .ss-tools .ss-icon,.geoastra-map .ss-tools .ss-popover {pointer-events:auto}
+.geoastra-map .ss-popover {padding:10px;max-width:min(78vw,306px);border-radius:9px;}
+.geoastra-map .ss-title {font-size:15px;font-weight:700;color:#102f41;padding:4px 1px 7px;}
+.geoastra-map .ss-metric {display:flex;justify-content:space-between;gap:8px;align-items:baseline;
   border-bottom:1px solid #e4ecee;padding:4px 0;font-variant-numeric:tabular-nums;font-size:12px;}
-.satsharper-map .ss-metric b {color:#103b48;}
-.satsharper-map .ss-note {padding:6px 0 1px;color:#475867;font-size:12px;}
-.satsharper-map .satsharper .widget-upload {border-radius:6px;}
-.satsharper-map .ss-popover .widget-html {width:100%;margin:2px 0;}
-.satsharper-map .ss-popover .widget-hbox {max-width:100%;}
-.satsharper-map .leaflet-top .leaflet-control {margin-top:12px;}
-.satsharper-map .leaflet-bar {border:none;box-shadow:0 1px 6px #071c2838;border-radius:5px;}
-.satsharper-map .leaflet-bar a {height:34px;width:34px;line-height:34px;}
-.satsharper-map .leaflet-control-zoom a {line-height:34px;}
+.geoastra-map .ss-metric b {color:#103b48;}
+.geoastra-map .ss-note {padding:6px 0 1px;color:#475867;font-size:12px;}
+.geoastra-map .geoastra .widget-upload {border-radius:6px;}
+.geoastra-map .ss-popover .widget-html {width:100%;margin:2px 0;}
+.geoastra-map .ss-popover .widget-hbox {max-width:100%;}
+.geoastra-map .leaflet-top .leaflet-control {margin-top:12px;}
+.geoastra-map .leaflet-bar {border:none;box-shadow:0 1px 6px #071c2838;border-radius:5px;}
+.geoastra-map .leaflet-bar a {height:34px;width:34px;line-height:34px;}
+.geoastra-map .leaflet-control-zoom a {line-height:34px;}
 @container (max-width:550px) {
-  .satsharper-map .ss-popover {max-width:calc(100cqw - 80px)!important;}
-  .satsharper-map .leaflet-container:has(.ss-popover:not([style*="display: none"])) .ss-compare {visibility:hidden}
-  .satsharper-map .ss-actions {gap:3px}
-  .satsharper-map .ss-actions .ss-icon {margin-right:0!important}
-  .satsharper-map .ss-compare {max-width:calc(100cqw - 22px)!important;}
+  .geoastra-map .ss-popover {max-width:calc(100cqw - 80px)!important;}
+  .geoastra-map .leaflet-container:has(.ss-popover:not([style*="display: none"])) .ss-compare {visibility:hidden}
+  .geoastra-map .ss-actions {gap:3px}
+  .geoastra-map .ss-actions .ss-icon {margin-right:0!important}
+  .geoastra-map .ss-compare {max-width:calc(100cqw - 22px)!important;}
 }
 </style>"""
 
@@ -148,7 +148,7 @@ def _css_icons():
     for name, path in _ICONS.items():
         svg = f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#25383d" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">{path}</svg>'
         rules.append(
-            ".satsharper-map .ss-"
+            ".geoastra-map .ss-"
             + name
             + "-icon {background-image:url('data:image/svg+xml,"
             + quote(svg, safe="")
@@ -197,7 +197,7 @@ def _show(widget, yes):
     widget.layout.display = "" if yes else "none"
 
 
-class SatSharper(W.VBox):
+class GeoAstra(W.VBox):
     """Everything can be done with the mouse, or with code:
 
     m.search("Attabad Lake")            move the map
@@ -215,7 +215,7 @@ class SatSharper(W.VBox):
         model=None,
         center=(36.40, 74.55),
         zoom=12,
-        folder="satsharper_output",
+        folder="geoastra_output",
         method="cpu",
         seed=42,
     ):
@@ -232,7 +232,7 @@ class SatSharper(W.VBox):
         self.swipe = Swipe()  # the only slider of this map
         self._build(center, zoom)
         super().__init__(children=[self._css, self.map, self.swipe, self.log_box])
-        self.add_class("satsharper-map")
+        self.add_class("geoastra-map")
 
     # ---------------- the screen ----------------
     def _build(self, center, zoom):
@@ -396,7 +396,7 @@ class SatSharper(W.VBox):
         self._sections = {}
         body = [
             W.HTML(
-                f'<div class="ss-title">SatSharper <small style="float:right;color:#54717e">{__version__}</small></div>'
+                f'<div class="ss-title">GeoAstra <small style="float:right;color:#54717e">{__version__}</small></div>'
             ),
             self.up_area,
             W.HTML(f"<small title='{HELP}'>GeoPackage · GeoJSON · GeoParquet · ZIP</small>"),
@@ -426,16 +426,16 @@ class SatSharper(W.VBox):
             body + [self.method, self.hint, self.go, self.bar, self.msg],
             layout=W.Layout(width="292px", max_width="76vw", max_height="562px", overflow="hidden auto"),
         )
-        self._body.add_class("satsharper").add_class("ss-popover")
+        self._body.add_class("geoastra").add_class("ss-popover")
         self._body.layout.max_height = "535px"
-        self.fold = _icon("tools", "SatSharper tools and boundary upload")
+        self.fold = _icon("tools", "GeoAstra tools and boundary upload")
         self.layer_button = _icon("layers", "Layers and opacity")
         self.search_button = _icon("search", "Search for a place or coordinates")
         self.search_form = W.VBox(
             [row(self.search_box, self.search_go), self.places],
             layout=W.Layout(width="270px", display="none", margin="0 0 0 6px"),
         )
-        self.search_form.add_class("satsharper").add_class("ss-popover")
+        self.search_form.add_class("geoastra").add_class("ss-popover")
         self.search_control = W.HBox(
             [self.search_button, self.search_form],
             layout=W.Layout(align_items="flex-start", overflow="visible"),
@@ -453,7 +453,7 @@ class SatSharper(W.VBox):
             ],
             layout=W.Layout(width="292px", display="none"),
         )
-        self.layer_box.add_class("satsharper").add_class("ss-popover")
+        self.layer_box.add_class("geoastra").add_class("ss-popover")
         self.layer_button.layout.margin = "0 9px 0 0"
         self.events = EventPanel(self, _button, _icon)
         self.events.button.layout.margin = "0 9px 0 0"
@@ -509,7 +509,7 @@ class SatSharper(W.VBox):
             ],
             layout=W.Layout(width="292px", display="none", max_height="535px", overflow="hidden auto"),
         )
-        self.review_box.add_class("satsharper").add_class("ss-popover")
+        self.review_box.add_class("geoastra").add_class("ss-popover")
         self.panel = W.VBox(
             [actions, self._body, self.layer_box, self.events.box, self.review_box],
             layout=W.Layout(align_items="flex-end", overflow="visible"),
@@ -538,7 +538,7 @@ class SatSharper(W.VBox):
             ],
             layout=W.Layout(padding="6px 8px", display="none", max_width="min(86vw,410px)"),
         )
-        self.compare_box.add_class("satsharper").add_class("ss-compare")
+        self.compare_box.add_class("geoastra").add_class("ss-compare")
         self.minimize = _collapsible(self.compare_box)
         self.verify_button.layout.width = "48%"
         self.save.layout.width = "50%"

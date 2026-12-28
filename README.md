@@ -1,8 +1,8 @@
-# SatSharper
+# GeoAstra
 
-Explore Sentinel-2 surface reflectance in Jupyter or Colab. Draw an area, inspect original pixels, and compare the 10 m observation with a reconstruction on a 2.5 m grid.
+Compare before-and-after disaster imagery and explore Sentinel-2 surface reflectance in Jupyter, VS Code or Colab. Inspect original 10 m pixels alongside a reconstruction on a 2.5 m grid.
 
-[![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/MUHAMMAD-MEHDI12/satsharper/blob/main/SatSharper.ipynb)
+[![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/MUHAMMAD-MEHDI12/satsharper/blob/main/GeoAstra.ipynb)
 
 **The 2.5 m spacing describes the output grid.** Interpolation and generative AI both estimate detail. Use the 10 m observations for quantitative analysis unless an independent reference supports your specific application.
 
@@ -15,13 +15,13 @@ Open the notebook above and run both cells. In a local notebook with Python 3.10
 ```
 
 ```python
-import satsharper as ss
+import GeoAstra as ga
 
-m = ss.Map()
+m = ga.Map()
 m
 ```
 
-The existing `ss.super_resolution()` entry point still works. The CPU installation requires neither PyTorch nor a model download. Restart an existing kernel after upgrading.
+The lowercase import `import geoastra as ga` also works. Older notebooks can keep `import satsharper as ss`. New runs save to `geoastra_output/` by default. Pass `folder=` to choose another directory. The CPU installation requires neither PyTorch nor a model download. Restart an existing kernel after upgrading.
 
 1. Use **Search** at the top left to find a place or coordinates. Zoom in and draw a rectangle or polygon. A pin sets the centre for a box.
 2. Open **Tools** with the wrench at the top right. Select **Upload boundary** for a GeoPackage, GeoJSON or GeoParquet file. To process an image you already have, choose **Local GeoTIFF**.
@@ -31,7 +31,7 @@ The existing `ss.super_resolution()` entry point still works. The CPU installati
 6. Select **Verify** to recheck the saved GeoTIFFs. Open **Reference** to upload a separate, aligned 2.5 m RGB-NIR GeoTIFF for a quantitative comparison.
 7. Select **Download** for a ZIP. Files also remain in `m.files`. **Reset** clears map state and the scene cache while keeping exports on disk.
 
-The default map opens at world extent. To start in Lahore use `ss.Map(center=(31.505, 74.295), zoom=14)`.
+The default map opens at world extent. To start in Lahore use `ga.Map(center=(31.505, 74.295), zoom=14)`.
 
 ## Disaster images, before and after
 
@@ -44,14 +44,14 @@ Open the **triangle** at the top right. Type `Pakistan`, choose **Flood**, then 
 - On a named country search, incidental coverage of a neighbouring event is excluded. Images and exports are masked to the bundled Natural Earth outline. Its generalized borders are approximate. Zoom in to level 14 or closer to load new areas.
 
 ```python
-import satsharper as ss
+import GeoAstra as ga
 
-m = ss.Map()
+m = ga.Map()
 m.events.search("Pakistan", "Flood")
 m
 ```
 
-For a table, use `ss.find_events("Pakistan", "Flood")`. Open a known collection with `m.events.open("pakistan-flooding22")`. Locations passed as `at=(longitude, latitude)` must have coverage.
+For a table, use `ga.find_events("Pakistan", "Flood")`. Open a known collection with `m.events.open("pakistan-flooding22")`. Locations passed as `at=(longitude, latitude)` must have coverage.
 
 ### Interpreting the comparison
 
@@ -77,11 +77,11 @@ Both dates must cover the map centre. Gaps are grey, and missing coverage clears
 **Upgrading from 0.2** changes the default to constrained bicubic. To use OpenSR, install its dependencies and select the AI method explicitly.
 
 ```python
-%pip install -q "satsharper[ai] @ git+https://github.com/MUHAMMAD-MEHDI12/satsharper.git"
+%pip install -q "GeoAstra[ai] @ git+https://github.com/MUHAMMAD-MEHDI12/satsharper.git"
 ```
 
 ```python
-m = ss.Map(method="opensr", seed=42)
+m = ga.Map(method="opensr", seed=42)
 m
 ```
 
@@ -90,7 +90,7 @@ The first AI run verifies and caches a 1.13 GB checkpoint. The model is never si
 ## Work with code
 
 ```python
-m = ss.Map()
+m = ga.Map()
 m.set_box(31.505, 74.295, km=2)
 m.find_images("2025-11-01", "2025-11-10", cloud=10)
 paths = m.run(validate=True)
@@ -102,10 +102,10 @@ m
 To process a local file without a map or network connection, use
 
 ```python
-import satsharper as ss
+import GeoAstra as ga
 
-output = ss.sharpen("scene_10m.tif", method="cpu", encoding="auto")
-print(ss.check("scene_10m.tif", output))
+output = ga.sharpen("scene_10m.tif", method="cpu", encoding="auto")
+print(ga.check("scene_10m.tif", output))
 ```
 
 ### Inputs and quality masks
@@ -113,7 +113,7 @@ print(ss.check("scene_10m.tif", output))
 - Supply exactly four north-up 10 m bands in red, green, blue and near-infrared order (B04, B03, B02, B08). Use a projected CRS in metres. Each side can be up to 1,000 source pixels, including grid alignment. The map uses latitude, longitude and GeoJSON uses longitude, latitude.
 - For local GeoTIFFs, **auto** applies embedded scales and offsets first. Otherwise integers mean reflectance × 10,000 and floats mean reflectance. Use `encoding="scaled"`, `"reflectance"` or `"offset"` to override. The last option applies (DN − 1000) / 10000 only for raw files whose metadata specifies that correction. Mask local clouds yourself. Verify unlabeled band order before use.
 - The free source searches up to 40 Microsoft Planetary Computer L2A candidates, reads product-specific offsets and quantification, and screens SCL classes 0, 1, 3, 8, 9 and 10. Snow and ice are retained. Scene ranking is approximate and residual clouds can remain.
-- Google Earth Engine uses the already harmonized collection with SCL and Cloud Score+ at cs_cdf ≥ 0.6. Install the `earthengine` extra and use `ss.Map(source="earthengine", project="your-project-id")`. The two providers can produce different masks.
+- Google Earth Engine uses the already harmonized collection with SCL and Cloud Score+ at cs_cdf ≥ 0.6. Install the `earthengine` extra and use `ga.Map(source="earthengine", project="your-project-id")`. The two providers can produce different masks.
 - Missing or nonpositive values in any band exclude the entire pixel. This can underrepresent very dark surfaces, including water. The exported source is the masked, scaled crop. The map keeps cells centred inside the polygon, excluding holes.
 - Vector input supports GeoJSON, GeoPackage, KML/KMZ, shapefile with sidecars, GML, GPX, FlatGeobuf, MapInfo, CSV, ZIP and other GDAL-supported formats. GeoParquet is included in the standard install and accepts `.parquet`, `.geoparquet` and `.pq`. A GeoPackage with multiple spatial layers combines their geometries. Export a single layer first if you want only that boundary. Points and lines use a box. A single point prompts for a side length.
 
@@ -140,7 +140,7 @@ The ZIP contains two four-band GeoTIFFs, a paired preview, a text report, `run.j
 - **Independent comparison** requires separately acquired, co-registered 2.5 m RGB-NIR surface reflectance with comparable spectral response, time and masks. Check these assumptions yourself. The function rejects grid mismatches. It reports common coverage, MAE, RMSE, bias and per-band RMSE, with an optional spatial error map.
 
 ```python
-metrics = ss.validate_reference(
+metrics = ga.validate_reference(
     paths["sharp"], "independent_reference.tif", error_map="absolute_error.tif"
 )
 print(metrics)
@@ -156,7 +156,7 @@ One Sentinel-2B L2A crop acquired on 2 November 2025, tile 43RDQ, processing bas
 | --- | ---: | ---: |
 | Nearest neighbour | 0.01085 | 0.01604 |
 | Ordinary bicubic | 0.01006 | 0.01460 |
-| SatSharper CPU | 0.00970 | 0.01419 |
+| GeoAstra CPU | 0.00970 | 0.01419 |
 | OpenSR, seed 42 | 0.01284 | 0.01793 |
 
 Errors are in reflectance units across all four bands. This one-scene result gives no independent evidence of accuracy at 2.5 m. The simplified box averaging also differs from a real instrument response.

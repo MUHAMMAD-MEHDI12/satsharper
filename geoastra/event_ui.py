@@ -84,7 +84,7 @@ class EventPanel:
             ],
             layout=W.Layout(width="292px", max_width="76vw", display="none", max_height="535px", overflow="hidden auto"),
         )
-        self.box.add_class("satsharper").add_class("ss-popover")
+        self.box.add_class("geoastra").add_class("ss-popover")
 
         # the bar at the bottom of the map
         self.title = W.HTML()
@@ -95,7 +95,7 @@ class EventPanel:
             [self.title, W.HBox([self.mode, self.save, self.quit], layout=W.Layout(align_items="center", flex_flow="row wrap"))],
             layout=W.Layout(padding="6px 8px", display="none", max_width="min(86vw,440px)"),
         )
-        self.bar.add_class("satsharper").add_class("ss-compare")
+        self.bar.add_class("geoastra").add_class("ss-compare")
         host.map.add(L.WidgetControl(widget=self.bar, position="bottomleft", transparent_bg=True))
 
         self.go.on_click(self._safe(self._typed))
@@ -313,7 +313,7 @@ class EventPanel:
                 self.catalog.refresh()
             known = {e.id: e for e in self.catalog.events}
             if event not in known:
-                raise ValueError(f"There is no event with the name {event}. See satsharper.find_events()")
+                raise ValueError(f"There is no event with the name {event}. See geoastra.find_events()")
             event = known[event]
         with self._hold():
             return self._open(event, at)

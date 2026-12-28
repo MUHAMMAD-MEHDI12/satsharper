@@ -12,9 +12,9 @@ import rasterio
 from rasterio.transform import Affine
 from rasterio.warp import transform
 from shapely.geometry import Polygon, mapping
-import satsharper as ss
-from satsharper import core
-from satsharper.sources import calibration, OpenData
+import geoastra as ss
+from geoastra import core
+from geoastra.sources import calibration, OpenData
 
 CRS = "EPSG:32643"
 T = Affine(10, 0, 431800, 0, -10, 3487130)
@@ -42,7 +42,7 @@ def test_cpu_standalone_and_no_torch(tmp_path):
     data = np.full((4, 71, 40), 1500, dtype="uint16")
     data[:, 4:6, :] = 0
     src = raster(tmp_path / "input.tif", data)
-    code = "import sys, satsharper as ss; ss.sharpen(sys.argv[1]); assert 'torch' not in sys.modules"
+    code = "import sys, geoastra as ss; ss.sharpen(sys.argv[1]); assert 'torch' not in sys.modules"
     subprocess.run([sys.executable, "-c", code, str(src)], check=True)
     out = tmp_path / "input_2_5m.tif"
     checks = ss.check(src, out)
@@ -50,6 +50,7 @@ def test_cpu_standalone_and_no_torch(tmp_path):
     with rasterio.open(out) as ds:
         assert ds.scales == (0.0001,) * 4 and ds.descriptions == tuple(core.NAMES)
         assert "Bicubic" in ds.tags()["Method"]
+        assert ds.tags()["GeoAstra"] == ss.__version__
         assert (ds.read() == data.repeat(4, 1).repeat(4, 2)).all()
     with pytest.raises(ValueError, match="different path"):
         ss.sharpen(src, src)
@@ -337,3 +338,29 @@ def test_map_controls(tmp_path):
     assert m._body.layout.display == ""
     m.clear()
     assert m._layers == {}
+
+
+def test_geoastra_names_and_previous_notebooks():
+    import GeoAstra as ga
+    import satsharper as previous
+
+    for name in ss.__all__:
+        assert getattr(ga, name) is getattr(previous, name) is getattr(ss, name)
+    m = ga.Map()
+    assert type(m).__name__ == "GeoAstra"
+    assert "GeoAstra" in m.fold.tooltip
+    assert Path(m.folder).name == "geoastra_output"
+    c = m.events.catalog
+    [event] = c.search("Pakistan", "Flood")
+    assert len(c.items(event)) == 2549
+
+
+@pytest.mark.parametrize("name", ["SatSharper", "GeoAstra"])
+def test_reject_reference_from_either_name(tmp_path, name):
+    values = np.full((4, 16, 16), 0.25, "float32")
+    est = raster(tmp_path / "estimate.tif", values, T * Affine.scale(0.25))
+    ref = raster(tmp_path / "ref.tif", values, T * Affine.scale(0.25))
+    with rasterio.open(ref, "r+") as dst:
+        dst.update_tags(**{name: "0.6.0"})
+    with pytest.raises(ValueError, match="independent reference"):
+        ss.validate_reference(est, ref)

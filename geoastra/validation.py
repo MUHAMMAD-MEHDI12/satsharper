@@ -51,7 +51,7 @@ def reduced_resolution(lr: np.ndarray, model=None, *, seed: int = 42) -> dict:
 
 
 def validate_reference(estimate, reference, *, reference_scale: float = 1.0, error_map=None) -> dict:
-    """Compare independent co-registered RGB-NIR reflectance to SatSharper.
+    """Compare independent co-registered RGB-NIR reflectance to GeoAstra.
     File scales/offsets apply first. Use reference_scale=0.0001 for untagged DN.
     There is no implicit reprojection, band matching or registration.
     """
@@ -79,8 +79,8 @@ def validate_reference(estimate, reference, *, reference_scale: float = 1.0, err
             raise ValueError(
                 "Reference and estimate need matching 2.5 m grids, CRS, extent and four RGB-NIR bands."
             )
-        if "SatSharper" in b.tags() or Path(estimate).resolve() == Path(reference).resolve():
-            raise ValueError("Choose an independent reference. A SatSharper estimate cannot validate itself.")
+        if {"GeoAstra", "SatSharper"}.intersection(b.tags()) or Path(estimate).resolve() == Path(reference).resolve():
+            raise ValueError("Choose an independent reference. A GeoAstra estimate cannot validate itself.")
         if rasterio.enums.ColorInterp.alpha in b.colorinterp:
             raise ValueError("The reference needs four spectral bands. Alpha is not a NIR band.")
         if reference_scale != 1.0 and (any(k != 1 for k in b.scales) or any(b.offsets)):

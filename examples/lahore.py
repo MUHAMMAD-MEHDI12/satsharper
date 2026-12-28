@@ -4,9 +4,9 @@ import argparse
 import json
 import requests
 
-from satsharper import reduced_resolution
-from satsharper.model import resolve
-from satsharper.sources import OpenData
+from geoastra import reduced_resolution
+from geoastra.model import resolve
+from geoastra.sources import OpenData
 
 ITEM = "S2B_MSIL2A_20251102T053909_R005_T43RDQ_20251102T074606"
 REGION = {

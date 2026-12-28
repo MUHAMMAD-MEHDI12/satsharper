@@ -7,7 +7,7 @@ import sys
 import requests
 
 SOURCE = "https://raw.githubusercontent.com/opengeos/maxar-open-data/master/datasets/pakistan-flooding22.geojson"
-TARGET = Path(__file__).resolve().parents[1] / "satsharper/data/pakistan-flooding22.json.gz"
+TARGET = Path(__file__).resolve().parents[1] / "geoastra/data/pakistan-flooding22.json.gz"
 
 
 def build(data):

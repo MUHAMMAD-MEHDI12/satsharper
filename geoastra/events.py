@@ -83,7 +83,7 @@ def _plain(text):
 
 
 def _data(name):
-    return json.loads(gzip.decompress(files("satsharper").joinpath("data", name).read_bytes()))
+    return json.loads(gzip.decompress(files(__package__).joinpath("data", name).read_bytes()))
 
 
 def _get(url, timeout=40):

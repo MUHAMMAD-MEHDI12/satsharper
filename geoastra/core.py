@@ -209,7 +209,7 @@ def report_text(c, info):
     """Plain text audit readable without Python."""
     return "\n".join(
         [
-            "SatSharper | Processing report",
+            "GeoAstra | Processing report",
             "",
             *[f"{k} = {v}" for k, v in info.items()],
             "",

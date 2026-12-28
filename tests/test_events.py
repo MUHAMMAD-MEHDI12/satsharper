@@ -9,8 +9,8 @@ from rasterio.transform import from_origin
 from rasterio.warp import transform, transform_geom
 from shapely.geometry import box, mapping
 
-import satsharper as ss
-from satsharper import events as E
+import geoastra as ss
+from geoastra import events as E
 
 LON, LAT = 22.639, 32.766  # Derna
 CRS = "EPSG:32634"
@@ -76,7 +76,7 @@ def world(tmp_path, monkeypatch):
 
     monkeypatch.setattr(E, "_get", get)
     monkeypatch.setattr(E, "_catalog", None)
-    monkeypatch.setattr("satsharper.event_ui.search_place", no_place)
+    monkeypatch.setattr("geoastra.event_ui.search_place", no_place)
     return calls
 
 
@@ -195,7 +195,7 @@ def test_panel_from_search_to_slider_and_back(world, tmp_path):
 
 
 def test_sentinel_work_and_disaster_images_do_not_mix(world, tmp_path):
-    from test_satsharper import AREA, Source
+    from test_geoastra import AREA, Source
 
     m = ss.super_resolution(source=Source(), folder=str(tmp_path))
     m.set_box(36.40, 74.55, 2)

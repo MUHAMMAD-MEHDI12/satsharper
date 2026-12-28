@@ -4,6 +4,7 @@ build/
 dist/
 .pytest_cache/
 .ipynb_checkpoints/
+geoastra_output/
 satsharper_output/
 
 .venv/

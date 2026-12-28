@@ -14,9 +14,12 @@ def _weights() -> Path:
     import requests
     from tempfile import NamedTemporaryFile
 
-    folder = Path.home() / ".cache" / "satsharper"
+    folder = Path.home() / ".cache" / "geoastra"
     folder.mkdir(parents=True, exist_ok=True)
     target = folder / CHECKPOINT
+    legacy = folder.parent / "satsharper" / CHECKPOINT
+    if not target.exists() and legacy.is_file():
+        target = legacy
     if not target.exists() and Path(CHECKPOINT).is_file():
         target = Path(CHECKPOINT).resolve()
     tmp = None
@@ -83,7 +86,7 @@ def resolve(method: str, model=None, seed: int = 42):
     import PIL
 
     meta = {
-        "SatSharper": __version__,
+        "GeoAstra": __version__,
         "Python": sys.version.split()[0],
         "NumPy": np.__version__,
         "Rasterio": rasterio.__version__,

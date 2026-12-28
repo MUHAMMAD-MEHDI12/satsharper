@@ -3,9 +3,9 @@ requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "satsharper"
+name = "GeoAstra"
 dynamic = ["version"]
-description = "Sharper Sentinel-2 images, from 10 m to 2.5 m, on an interactive map"
+description = "Explore satellite imagery, compare disaster scenes and reconstruct Sentinel-2 on an interactive map"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
@@ -24,10 +24,11 @@ earthengine = ["earthengine-api"]
 test = ["pytest"]
 
 [tool.setuptools]
-packages = ["satsharper", "satsharper.data"]
+packages = ["geoastra", "geoastra.data", "satsharper"]
+py-modules = ["GeoAstra"]
 
 [tool.setuptools.package-data]
-satsharper = ["data/*.json.gz"]
+geoastra = ["data/*.json.gz"]
 
 [tool.setuptools.dynamic]
-version = { attr = "satsharper._version.__version__" }
+version = { attr = "geoastra._version.__version__" }

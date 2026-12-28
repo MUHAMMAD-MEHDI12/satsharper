@@ -26,7 +26,7 @@ def search_place(text, limit=6):
         if not (-90 <= la <= 90 and -180 <= lo <= 180):
             raise ValueError("Write latitude first, then longitude. Example: 36.40, 74.55")
         return [(f"{la:.5f}, {lo:.5f}", la, lo, None)]
-    head = {"User-Agent": f"satsharper/{__version__} (student research tool)", "Accept-Language": "en"}
+    head = {"User-Agent": f"geoastra/{__version__} (student research tool)", "Accept-Language": "en"}
     found, reached = [], False
     try:
         r = requests.get(

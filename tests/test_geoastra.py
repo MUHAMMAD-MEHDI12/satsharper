@@ -10,8 +10,8 @@ from rasterio.transform import Affine
 from rasterio.warp import transform_bounds
 from shapely.geometry import LineString, Point, Polygon
 
-import satsharper
-from satsharper import core, vector
+import geoastra
+from geoastra import core, vector
 
 AREA = Polygon([(74.53, 36.39), (74.57, 36.39), (74.56, 36.41), (74.53, 36.41)])
 def MODEL(x):
@@ -36,7 +36,7 @@ class Source:
 
 
 def tool(folder,model=None):
-    return satsharper.super_resolution(source=Source(), model=model, folder=str(folder))
+    return geoastra.super_resolution(source=Source(), model=model, folder=str(folder))
 
 
 @pytest.fixture
@@ -55,7 +55,7 @@ def test_formats(tmp_path, shapes, name, driver):
         for n, d in up.items():
             f.writestr("folder/" + n, d)
     for files in (str(tmp_path / name), up, {"all.zip": z.read_bytes()}):
-        geom, kind = vector.area_of(satsharper.read_vector(files))
+        geom, kind = vector.area_of(geoastra.read_vector(files))
         assert kind == "polygon"
         assert np.allclose(core.bounds_of(geom), AREA.bounds, atol=1e-5)
 
@@ -69,11 +69,11 @@ def test_lines_points_and_mistakes(tmp_path, shapes):
     for files, word in (({k: v for k, v in up.items() if not k.endswith("prj")}, ".prj"), ({k: v for k, v in up.items() if not k.endswith("shp")}, ".shp file is missing"),
                         ({"a.docx": b"x"}, "cannot read"), ({"a.geojson": b"x"}, "could not open")):
         with pytest.raises(ValueError, match=word):
-            satsharper.read_vector(files)
+            geoastra.read_vector(files)
     alone = {k: v for k, v in up.items() if k.endswith(("shp", "prj"))}          # .shx is missing: still works
-    assert vector.area_of(satsharper.read_vector(alone))[1] == "polygon"
+    assert vector.area_of(geoastra.read_vector(alone))[1] == "polygon"
     (tmp_path / "t.csv").write_text("name,Latitude,Longitude\na,36.30,74.50\nb,36.33,74.52\n")
-    assert vector.area_of(satsharper.read_vector(tmp_path / "t.csv"))[1] == "box"
+    assert vector.area_of(geoastra.read_vector(tmp_path / "t.csv"))[1] == "box"
 
 
 def test_place_and_values_are_kept(tmp_path):
@@ -82,7 +82,7 @@ def test_place_and_values_are_kept(tmp_path):
     m.set_box(36.40, 74.55, 2)
     m.find_images("2026-08-01", "2026-09-30")
     m.run(uncertainty=True)
-    c = satsharper.check(m.files["original"], m.files["sharp"])
+    c = geoastra.check(m.files["original"], m.files["sharp"])
     assert c["same_crs"] and c["corner_shift_m"] == 0 and c["pixel_high_m"] == 2.5 and c["max_error"] < 1e-3
     assert set(zipfile.ZipFile(m.files["zip"]).namelist()) == {"original_10m.tif", "sharp_2_5m.tif", "check_report.txt", "before_after.png", "area.geojson", "run.json", "ai_uncertainty_2_5m.tif"}
     seen = lambda: [n for n in ("10 m", "2.5 m") if n in m._layers and m._layers[n].visible]
@@ -92,8 +92,8 @@ def test_place_and_values_are_kept(tmp_path):
         assert seen() == [what] and m.swipe.panes == ()
     m.compare("Hide")
     assert seen() == []
-    out = satsharper.sharpen(m.files["original"], str(tmp_path / "s.tif"), model=MODEL)
-    assert satsharper.check(m.files["original"], out)["corner_shift_m"] == 0
+    out = geoastra.sharpen(m.files["original"], str(tmp_path / "s.tif"), model=MODEL)
+    assert geoastra.check(m.files["original"], out)["corner_shift_m"] == 0
 
 
 def test_picture_on_the_map_is_at_the_right_place():

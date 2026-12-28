@@ -1,5 +1,11 @@
 # Changes
 
+## 0.7.0
+
+- SatSharper is now **GeoAstra**. Use `import GeoAstra as ga` or `import geoastra as ga`. The previous top-level import still works.
+- Updated the map, notebook, reports, package metadata and examples. New runs default to `geoastra_output/`. Existing exports stay where they are.
+- Reference checks recognize both names. Verified OpenSR weights in the old cache are reused.
+
 ## 0.6.0
 
 - Pakistan flood searches open two visually reviewed Sindh viewpoints. A named country excludes incidental coverage of neighbouring events and clips previews, outlines and GeoTIFFs.

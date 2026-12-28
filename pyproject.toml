@@ -24,7 +24,7 @@ earthengine = ["earthengine-api"]
 test = ["pytest"]
 
 [tool.setuptools]
-packages = ["satsharper"]
+packages = ["satsharper", "satsharper.data"]
 
 [tool.setuptools.package-data]
 satsharper = ["data/*.json.gz"]

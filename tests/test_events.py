@@ -1,6 +1,5 @@
 """Disaster images: search, place selection, reading and the map panel. No internet is needed."""
 
-import json
 
 import numpy as np
 import pytest
@@ -88,7 +87,7 @@ def test_search_words_countries_and_spelling():
     assert ids("Hazards in Nepal") == ids("nepal") and ids("nepal flood") == ["Nepal-Floods-Sept-2024"]
     assert ids("libia") == ids("derna") == ["Libya-Floods-Sept-2023"]
     assert ids("glacial lake") == ["India-Floods-Oct-2023"]
-    assert ids("pakistan") == ["pakistan-flooding22", "afghanistan-earthquake22"]  # the main country first
+    assert ids("pakistan") == ["pakistan-flooding22"]  # omit incidental cross-border coverage
     assert set(ids("usa", "Fire")) >= {"Maui-Hawaii-fires-Aug-23", "WildFires-LosAngeles-Jan-2025"}
     assert ids("atlantis") == [] and len(ids("")) == 55
     dates = [e.start for e in c.search("")]
@@ -196,9 +195,9 @@ def test_panel_from_search_to_slider_and_back(world, tmp_path):
 
 
 def test_sentinel_work_and_disaster_images_do_not_mix(world, tmp_path):
-    from test_satsharper import AREA, MODEL, Source
+    from test_satsharper import AREA, Source
 
-    m = ss.super_resolution(source=Source(), model=MODEL, folder=str(tmp_path))
+    m = ss.super_resolution(source=Source(), folder=str(tmp_path))
     m.set_box(36.40, 74.55, 2)
     m.find_images("2026-08-01", "2026-09-30")
     m.run()
@@ -226,3 +225,125 @@ def test_cloudy_strips_are_not_chosen(world, tmp_path):
     lon, lat = c.spot(e)
     left, right = E.choose(c.scenes(e, (lat - 0.002, lon - 0.002, lat + 0.002, lon + 0.002)))
     assert right["date"] == "2026-08-12" and left["before"]
+
+
+def test_pakistan_archive_filters_and_real_pair(monkeypatch):
+    """The Pakistan index is packaged. No test uses the imagery network."""
+    monkeypatch.setattr(E, "_get", lambda *_: pytest.fail("archive requested the network"))
+    c = E.Catalog()
+    [event] = c.search("  Pakistan  ", "flood")
+    assert c.search("PK floods") == c.search("PAK", "Flood") == [event]
+    assert not c.search("Pakistan", "Earthquake")
+    assert not c.search("Pakistan landslide")
+    assert len(c.items(event)) == event.images == 2549
+    assert c.spot(event, country="Pakistan") == (67.675129, 26.507831)
+    for place, (x, y) in E.SITES[event.id].items():
+        bounds = (y - 0.0042, x - 0.0081, y + 0.0042, x + 0.0081)
+        first, second = E.choose(c.scenes(event, bounds, "Pakistan"))
+        assert first["key"] == "1040010076369100 2022-04-28"
+        assert second["key"] == ("10300100D9410100" if "Village" in place else "10300100D9316B00") + " 2022-09-03"
+        for scene in (first, second):
+            assert scene["centre"] and scene["cloud"] == 0
+            assert c.country("Pakistan").covers(scene["items"][0]["geom"])
+    with pytest.raises(ValueError, match="location"):
+        c.spot(event, (74.3, 31.5), "Pakistan")
+    with pytest.raises(ValueError, match="coverage"):
+        c.spot(event, country="Libya")
+    assert not c.scenes(event, bounds, "Libya")
+    assert E.choose([{**first, "centre": False}, {**second, "centre": False}]) == (None, None)
+
+
+def test_country_mask_in_preview_and_download(world, tmp_path):
+    c = E.catalog()
+    event = c.search("libya")[0]
+    bounds = (LAT - 0.004, LON - 0.004, LAT + 0.004, LON + 0.004)
+    boundary = box(LON - 1, LAT - 1, LON, LAT + 1)
+    t, w, h, _ = E.view_grid(bounds, 256, 256)
+    first, _ = E.choose(c.scenes(event, bounds))
+    a = E.read(first["items"], "EPSG:3857", t, w, h, boundary)
+    assert a[3, :, :125].all() and not a[:, :, 130:].any()
+    path = tmp_path / "cut.tif"
+    E.save_view(first, bounds, path, boundary=boundary)
+    with rasterio.open(path) as f:
+        assert f.dataset_mask()[:, :f.width // 4].all()
+        assert not f.read()[:, :, 3 * f.width // 4:].any()
+        assert not f.dataset_mask()[:, 3 * f.width // 4:].any()
+
+
+def test_filter_navigation_clear_and_collapse(world, tmp_path, monkeypatch):
+    m = ss.Map(folder=str(tmp_path))
+    p = m.events
+    reads = []
+
+    def read(items, crs, t, width, height, boundary=None):
+        reads.append(items[0]["url"])
+        return np.full((4, height, width), 255, "uint8")
+
+    monkeypatch.setattr(E, "read", read)
+    p.button.click()
+    p.text.value = "Pakistan"
+    p.hazard.value = "Flood"
+    p.go.click()
+    assert len(reads) == 2
+    assert len(p.found) == 1 and p.older.disabled and p.newer.disabled
+    assert p.event.id == "pakistan-flooding22" and m.base.opacity == 0
+    assert m.swipe.left == "Before · 2022-04-28" and m.swipe.right == "After · 2022-09-03"
+    p.collapse.click()
+    p.minimize.click()
+    assert p.box.layout.display == "none" and "ss-folded" in p.bar._dom_classes
+    p.minimize.click()
+    p.button.click()
+    assert p.box.layout.display == "" and "ss-folded" not in p.bar._dom_classes
+    assert len(reads) == 2 and p.text.value == "Pakistan"
+    p.site.index = 1
+    assert np.allclose(m.map.center, [26.549127, 67.623933])
+    p.load((31.49, 74.29, 31.51, 74.31), (100, 100))
+    assert p.save.disabled and not p._images and not m.swipe.panes and m.base.opacity == 1
+    with pytest.raises(ValueError, match="covered view"):
+        p.download()
+    p.home.click()
+    assert len(p._images) == 2 and len(reads) == 4
+    p.all.click()
+    assert p.event is None and len(p._pins.layers) == 1 and p.list.value is None
+    p._pins.layers[0]._click_callbacks(type="click", coordinates=(26.5, 67.67))
+    assert p.event.id == "pakistan-flooding22"
+    p.hazard.value = "Earthquake"
+    assert not p.found and not p._images and not m.swipe.panes and p._pins is None
+    assert "No free disaster images" in p.msg.value
+    p.older.click()
+    assert p.text.value == "Pakistan" and not p.found
+    p.clear.click()
+    assert not p.text.value and p.hazard.value == "All" and len(p.found) == 56
+
+
+def test_superseded_async_reads_do_not_restore_old_layers(world, tmp_path, monkeypatch):
+    import asyncio
+    import threading
+
+    m = ss.Map(folder=str(tmp_path))
+    p = m.events
+    p.catalog.refresh()
+    started = threading.Event()
+    release = threading.Event()
+
+    def delayed(*args):
+        started.set()
+        release.wait(3)
+        return np.full((4, 12, 12), 255, "uint8")
+
+    monkeypatch.setattr(E, "read", delayed)
+
+    async def exercise():
+        p.text.value = "Pakistan"
+        p.hazard.value = "Flood"
+        p.go.click()
+        assert p._pending is None
+        job = p._drawing
+        assert await asyncio.to_thread(started.wait, 2)
+        p.clear.click()
+        release.set()
+        await asyncio.gather(job, return_exceptions=True)
+        assert p.event is None and not p._images and not m.swipe.panes
+        assert not p._cache and m.base.opacity == 1
+
+    asyncio.run(exercise())

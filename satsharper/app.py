@@ -88,6 +88,22 @@ CSS = """<style>
 .satsharper-map .ss-icon:hover,.satsharper-map .ss-icon.ss-active {background-color:#dbf1ee !important;}
 .satsharper-map .ss-icon:focus-visible {outline:2px solid #097c77;outline-offset:-3px;}
 .satsharper-map .ss-tools {overflow:visible!important;}
+.satsharper-map .ss-tools .ss-actions {margin-right:51px!important}
+.satsharper-map .ss-sticky {position:sticky;top:-10px;z-index:1;background:white;gap:4px}
+.satsharper-map .ss-sticky button {padding-inline:2px!important}
+.satsharper-map .ss-sticky button:last-child {font-size:19px!important}
+.satsharper-map .ss-compare {position:relative}
+.satsharper-map .ss-compare > .widget-html:first-child {padding-right:32px;box-sizing:border-box}
+.satsharper-map .ss-mini {position:absolute;right:7px;top:5px;font-size:19px!important;padding:0}
+.satsharper-map .ss-compare.ss-folded {padding:2px!important;width:42px!important;height:42px}
+.satsharper-map .ss-folded > :not(.ss-mini) {display:none!important}
+.satsharper-map .ss-folded .ss-mini {inset:0;margin:auto!important;height:100%!important;width:100%!important}
+.satsharper-map .ss-popover select {text-overflow:ellipsis}
+.satsharper-map .ss-popover .widget-select > select {height:100%}
+.satsharper-map .ss-popover {max-height:min(535px,calc(100vh - 94px))!important}
+.satsharper-map .leaflet-top:has(.ss-tools) {z-index:1002}
+.satsharper-map .ss-tools, .satsharper-map .leaflet-control:has(.ss-tools) {pointer-events:none}
+.satsharper-map .ss-tools .ss-icon,.satsharper-map .ss-tools .ss-popover {pointer-events:auto}
 .satsharper-map .ss-popover {padding:10px;max-width:min(78vw,306px);border-radius:9px;}
 .satsharper-map .ss-title {font-size:15px;font-weight:700;color:#102f41;padding:4px 1px 7px;}
 .satsharper-map .ss-metric {display:flex;justify-content:space-between;gap:8px;align-items:baseline;
@@ -102,7 +118,10 @@ CSS = """<style>
 .satsharper-map .leaflet-bar a {height:34px;width:34px;line-height:34px;}
 .satsharper-map .leaflet-control-zoom a {line-height:34px;}
 @container (max-width:550px) {
-  .satsharper-map .ss-popover {max-width:calc(100cqw - 80px);}
+  .satsharper-map .ss-popover {max-width:calc(100cqw - 80px)!important;}
+  .satsharper-map .leaflet-container:has(.ss-popover:not([style*="display: none"])) .ss-compare {visibility:hidden}
+  .satsharper-map .ss-actions {gap:3px}
+  .satsharper-map .ss-actions .ss-icon {margin-right:0!important}
   .satsharper-map .ss-compare {max-width:calc(100cqw - 22px)!important;}
 }
 </style>"""
@@ -147,6 +166,23 @@ def _button(text, kind="ss-plain", icon="", width="100%", tip=""):
     )
     b.add_class(kind)
     return b
+
+
+def _collapsible(box):
+    """Keep a small restore button without clearing the active layers or selections."""
+    button = _button("−", "ss-plain", "", "28px", "Minimize comparison controls")
+    button.layout.height = "28px"
+    button.add_class("ss-mini")
+    box.children = (*box.children, button)
+
+    def toggle(_):
+        folded = "ss-folded" not in box._dom_classes
+        (box.add_class if folded else box.remove_class)("ss-folded")
+        button.description = "+" if folded else "−"
+        button.tooltip = "Restore comparison controls" if folded else "Minimize comparison controls"
+
+    button.on_click(toggle)
+    return button
 
 
 def _uploaded(u):
@@ -412,7 +448,7 @@ class SatSharper(W.VBox):
                 self.opacity,
                 self.boundary_toggle,
                 W.HTML(
-                    '<div class="ss-note">Opacity applies to the Sentinel-2 preview. Use Hide for a clear view of the basemap.</div>'
+                    '<div class="ss-note">Opacity applies to image previews. Close disaster images to restore the basemap.</div>'
                 ),
             ],
             layout=W.Layout(width="292px", display="none"),
@@ -427,6 +463,8 @@ class SatSharper(W.VBox):
         actions = W.HBox(
             [self.events.button, self.layer_button, self.fold], layout=W.Layout(overflow="visible", margin="0 0 8px 0")
         )
+        actions.add_class("ss-actions")
+        self.events.minimize = _collapsible(self.events.bar)
         self.verify_button = _button(
             "Verify", "ss-go", "", "80px", "Check the exported files and compare a reference"
         )
@@ -501,6 +539,7 @@ class SatSharper(W.VBox):
             layout=W.Layout(padding="6px 8px", display="none", max_width="min(86vw,410px)"),
         )
         self.compare_box.add_class("satsharper").add_class("ss-compare")
+        self.minimize = _collapsible(self.compare_box)
         self.verify_button.layout.width = "48%"
         self.save.layout.width = "50%"
 

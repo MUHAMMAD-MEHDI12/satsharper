@@ -34,6 +34,8 @@ HAZARDS = {
     "Other": "",
 }
 ALIASES = {
+    "pk": "pakistan",
+    "pak": "pakistan",
     "usa": "united states",
     "us": "united states",
     "america": "united states",
@@ -44,6 +46,13 @@ ALIASES = {
     "tibet": "tibet",
     "uk": "united kingdom",
     "philippine": "philippines",
+}
+# Manually inspected pairs. Coordinates are longitude, latitude. These are viewpoints, not inundation masks.
+SITES = {
+    "pakistan-flooding22": {
+        "Sindh · Village": (67.675129, 26.507831),
+        "Sindh · Canal": (67.623933, 26.549127),
+    }
 }
 # Places worth opening first for new events, from public reports. The first one with clear images is used.
 SPOTS = {
@@ -63,7 +72,7 @@ GDAL = dict(
     GDAL_HTTP_TIMEOUT="60",
     GDAL_HTTP_MULTIRANGE="YES",
     GDAL_HTTP_MERGE_CONSECUTIVE_RANGES="YES",
-    VSI_CACHE="TRUE",
+    GDAL_INGESTED_BYTES_AT_OPEN="65536",
 )
 MAX_TILES = 40  # image files opened for one side of one view
 
@@ -93,7 +102,7 @@ class Event:
         self.countries, self.area, self.spot = countries, area, spot
         self.images, self.first, self.last = more.get("images"), more.get("first"), more.get("last")
         self.about, self.links, self.source = more.get("about", ""), more.get("links"), more.get("source", "Maxar")
-        self._items = None
+        self._items = self._index = None
         names = " ".join(countries)
         self.words = set(_plain(f"{id} {title} {names} {words} {hazard} {HAZARDS.get(hazard, '')}").split())
 
@@ -128,6 +137,16 @@ class Catalog:
                 k: shapely.from_geojson(json.dumps(v)) for k, v in _data("countries.json.gz").items()
             }
         return self._countries.get(name)
+
+    def boundary(self, name):
+        if not name:
+            return None
+        boundary = self.country(name)
+        if boundary is None:
+            raise ValueError(f"No boundary is available for {name}. Clear the country filter to view the full event.")
+        if not shapely.is_prepared(boundary):
+            shapely.prepare(boundary)
+        return boundary
 
     def _where(self, boxes):
         """Countries under the centres of these boxes, the most common first."""
@@ -203,25 +222,35 @@ class Catalog:
     # ---------------- search ----------------
     def search(self, text="", hazard=None):
         """Events for a country, a hazard or both: "nepal", "flood", "nepal flood". Newest first.
-        Events mainly in that country come before events that only touch it."""
+        Ignore incidental coverage of neighbours when the user names a country."""
+        if hazard:
+            hazard = str(hazard).strip().title()
         words = [w for t in self._spell(text).split() if t not in SKIP for w in ALIASES.get(t, t).split()]
-        hits = [
-            e
-            for e in self.events
-            if (hazard in (None, "All") or e.hazard == hazard) and all(self._has(e, w) for w in words)
-        ]
         main = self.named(text)
-        if main:  # the searched country
-            hits.sort(key=lambda e: e.countries.get(main, 1) < 0.3)  # a stable sort keeps newest first
-        return hits
+
+        def matches(e):
+            if not main:
+                return True
+            if main not in e.countries:
+                return False
+            # A cross-border event can explicitly name multiple countries (e.g. Turkey and Syria).
+            return main == next(iter(e.countries)) or f" {_plain(main)} " in f" {_plain(e.title)} "
+
+        return [
+            e for e in self.events
+            if (hazard in (None, "All") or e.hazard == hazard)
+            and matches(e) and all(self._has(e, w) for w in words)
+        ]
 
     def _spell(self, text):
         """Correct small spelling mistakes: libia -> libya. A word that is not known stays as it is."""
         from difflib import get_close_matches
 
+        self.country("")
+        countries = {word for name in self._countries for word in _plain(name).split()}
         known = {w for e in self.events for w in e.words if len(w) > 3} | set(ALIASES)
         fix = lambda t: (get_close_matches(t, known, 1, 0.8) or [t])[0]
-        skip = lambda t: len(t) < 5 or t in SKIP or any(w.startswith(t) for w in known)
+        skip = lambda t: len(t) < 5 or t in countries or t in SKIP or any(w.startswith(t) for w in known)
         return " ".join(t if skip(t) else fix(t) for t in _plain(text).split())
 
     @staticmethod
@@ -231,7 +260,7 @@ class Catalog:
     def named(self, text):
         """The country in the text, if there is one."""
         words = " ".join(ALIASES.get(t, t) for t in self._spell(text).split())
-        names = {n for e in self.events for n in e.countries}
+        names = set(self._countries) | {n for e in self.events for n in e.countries}
         return next((n for n in sorted(names, key=len, reverse=True) if f" {_plain(n)} " in f" {words} "), None)
 
     def near(self, lat, lon, box=None):
@@ -256,15 +285,18 @@ class Catalog:
             if not out:
                 raise ValueError("The images of this event did not open. Please wait a minute and try again.")
         else:
-            for n, address in enumerate(MAXAR):
-                try:
-                    table = _get(address.format(event.id), 120)
-                    break
-                except (requests.RequestException, ValueError):
-                    if n == len(MAXAR) - 1:
-                        raise ValueError(
-                            "The image list of this event did not open. Please wait a minute and try again."
-                        ) from None
+            if event.id == "pakistan-flooding22":
+                table = _data("pakistan-flooding22.json.gz")
+            else:
+                for n, address in enumerate(MAXAR):
+                    try:
+                        table = _get(address.format(event.id), 45)
+                        break
+                    except (requests.RequestException, ValueError):
+                        if n == len(MAXAR) - 1:
+                            raise ValueError(
+                                "The image list of this event did not open. Please wait a minute and try again."
+                            ) from None
             out = []
             for f in table["features"]:
                 p = f["properties"]
@@ -282,6 +314,8 @@ class Catalog:
                             cell=f"{p.get('utm_zone')}/{p.get('quadkey')}",
                         )
                     )
+        if not out:
+            raise ValueError("There are no RGB images for this event.")
         start = event.start.isoformat()
         for i in out:
             i["before"] = i.get("before", i["date"] < start)
@@ -313,16 +347,39 @@ class Catalog:
         except (requests.RequestException, ValueError, KeyError, TypeError):
             return None
 
-    def spot(self, event, at=None, country=None):
-        """The best place to open an event: (lon, lat). It has clear images from before and after, when they exist."""
+    def _query(self, event, shape):
+        """Build the footprint index once. Preserve archive order for reproducible mosaics."""
         items = self.items(event)
-        if at is not None and any(i["geom"].contains(shapely.Point(at)) for i in items):
+        if event._index is None or event._index[0] is not items:
+            event._index = (items, shapely.STRtree([i["geom"] for i in items]))
+        hits = event._index[1].query(shape, predicate="intersects")
+        return [items[k] for k in sorted(hits)]
+
+    def spot(self, event, at=None, country=None):
+        """Pick a shared (lon, lat) inside the filter. Never move an explicit location to another site."""
+        inside = self.boundary(country)
+
+        def phases(point):
+            p = shapely.Point(point)
+            if inside is not None and not inside.covers(p):
+                return set()
+            return {i["before"] for i in self._query(event, p)}
+
+        if at is not None:
+            if not phases(at):
+                raise ValueError("There is no image at this location inside the selected area.")
             return tuple(at)
-        inside = self.country(country) if country else None
-        if event.spot and (inside is None or inside.buffer(0.1).contains(shapely.Point(event.spot))):
-            if any(i["geom"].contains(shapely.Point(event.spot)) for i in items):
-                return tuple(event.spot)
-        pool = [i for i in items if inside is None or inside.intersects(i["geom"])] or items
+        for point in SITES.get(event.id, {}).values():
+            if len(phases(point)) == 2:
+                return point
+        if event.spot and len(phases(event.spot)) == 2:
+            return tuple(event.spot)
+        pool = self.items(event)
+        if inside is not None:
+            pool = [{**i, "geom": clipped} for i in self._query(event, inside)
+                    if (clipped := inside.intersection(i["geom"])).area > 0]
+        if not pool:
+            raise ValueError(f"No image coverage in {country or 'this area'}.")
         pairs = []
         if pool[0]["cell"]:  # Maxar: a regular grid of about 5 km cells
             cells = {}
@@ -405,20 +462,27 @@ class Catalog:
         with ThreadPoolExecutor(8) as pool:
             return dict(zip([i["key"] for i in items], pool.map(one, items)))
 
-    def scenes(self, event, bounds):
+    def scenes(self, event, bounds, country=None):
         """The images that touch a view (south, west, north, east), oldest first. One scene can have many files."""
         s, w, n, e = bounds
         view, centre = shapely.box(w, s, e, n), shapely.Point((w + e) / 2, (s + n) / 2)
+        inside = self.boundary(country)
+        if inside is not None:
+            if not inside.covers(centre):
+                return []
+            if not inside.covers(view):
+                view = view.intersection(inside)
         found = {}
-        for i in self.items(event):
-            if i["geom"].intersects(view):
-                x = found.setdefault(
-                    i["key"], dict(key=i["key"], date=i["date"], before=i["before"], gsd=i["gsd"], items=[], centre=False, cloud=0)
-                )
-                x["items"].append(i)
-                if i["geom"].contains(centre):
-                    here = i.get("local", {}).get((round(centre.x, 3), round(centre.y, 3)))
-                    x["centre"], x["cloud"] = True, i["cloud"] if here is None else here * 100
+        for i in self._query(event, view):
+            x = found.setdefault(
+                i["key"], dict(key=i["key"], date=i["date"], before=i["before"],
+                               gsd=i["gsd"], items=[], centre=False, cloud=0)
+            )
+            x["items"].append(i)
+            if i["geom"].covers(centre):
+                here = i.get("local", {}).get((round(centre.x, 3), round(centre.y, 3)))
+                x["centre"], x["cloud"] = True, i["cloud"] if here is None else here * 100
+                x["gsd"] = i["gsd"]
         for x in found.values():
             if not x["centre"]:
                 x["cloud"] = float(np.mean([i["cloud"] for i in x["items"]]))
@@ -427,19 +491,21 @@ class Catalog:
 
 def choose(scenes):
     """The last clear scene before the event and the first clear scene after it -> (left, right)."""
-    seen = [s for s in scenes if s["centre"]] or scenes
+    seen = sorted((s for s in scenes if s["centre"]), key=lambda s: s["date"])
     before, after = [s for s in seen if s["before"]], [s for s in seen if not s["before"]]
 
     def first_clear(side):
-        return next((s for s in side if s["cloud"] <= 15), None) or min(side, key=lambda s: s["cloud"])
+        day = next((s["date"] for s in side if s["cloud"] <= 15), None)
+        candidates = [s for s in side if s["date"] == day] if day else side
+        return min(candidates, key=lambda s: (s["cloud"], s["gsd"], s["key"]))
 
     if before and after:
         return first_clear(before[::-1]), first_clear(after)
-    if len({s["date"] for s in seen}) > 1:  # only one side of the event exists: show the change over time
+    if len({s["date"] for s in seen}) > 1:
         old = first_clear(seen)
         new = [s for s in seen[::-1] if s["date"] != old["date"]]
         return tuple(sorted((old, first_clear(new)), key=lambda s: s["date"]))
-    return (seen[0], None) if seen else (None, None)
+    return (first_clear(seen), None) if seen else (None, None)
 
 
 # ---------------- pixels ----------------
@@ -453,24 +519,65 @@ def view_grid(bounds, width, height):
     return t, width, height, ((s, w), (n, e))
 
 
+def _open(url):
+    """Use the notebook's verified Python transport if GDAL lacks its CA bundle."""
+    try:
+        return rasterio.open(url)
+    except rasterio.errors.RasterioIOError as exc:
+        if not str(url).startswith("https://") or "certificate" not in str(exc).lower():
+            raise
+        import fsspec
+
+        fs = fsspec.filesystem(
+            "http", client_kwargs={"trust_env": True}, block_size=524288,
+            cache_type="blockcache", cache_options={"maxblocks": 16},
+        )
+        return rasterio.open(url, opener=fs)
+
+
 def _part(url, crs, t, width, height):
     """One image file on the wanted grid -> (rgb, mask). GDAL downloads only the needed blocks and zoom level."""
+    with rasterio.Env(**GDAL), _open(url) as src:
+        return _warp(src, crs, t, width, height)
+
+
+def _warp(src, crs, t, width, height):
     from rasterio.enums import ColorInterp, Resampling
     from rasterio.vrt import WarpedVRT
 
-    with rasterio.Env(**GDAL), rasterio.open(url) as src:
-        own = src.nodata is not None or ColorInterp.alpha in src.colorinterp
-        with WarpedVRT(
-            src, crs=crs, transform=t, width=width, height=height, resampling=Resampling.bilinear, add_alpha=not own
-        ) as v:
-            bands = (1, 2, 3) if src.count >= 3 else (1, 1, 1)
-            rgb, mask = v.read(bands), v.dataset_mask() > 0
+    own = src.nodata is not None or ColorInterp.alpha in src.colorinterp
+    with WarpedVRT(
+        src, crs=crs, transform=t, width=width, height=height, resampling=Resampling.bilinear, add_alpha=not own
+    ) as v:
+        bands = (1, 2, 3) if src.count >= 3 else (1, 1, 1)
+        rgb, mask = v.read(bands), v.dataset_mask() > 0
     if rgb.dtype != np.uint8:
         rgb = np.clip(rgb, 0, 255).astype("uint8")
     return rgb, mask & rgb.any(axis=0)
 
 
-def read(items, crs, t, width, height):
+def overview(url, bounds):
+    """Fast, display-only first paint from a tiled Maxar TIFF. A missing overview is harmless."""
+    import requests
+
+    if not url.startswith("https://maxar-opendata.s3.amazonaws.com/events/"):
+        return None
+    # In a COG the small pyramid levels come first. Bound both the transfer and memory
+    # even if an upstream server ignores Range. Never substitute this for a native read.
+    size = 1536 * 1024
+    with requests.get(url, headers={"Range": f"bytes=0-{size-1}"}, timeout=10, stream=True) as response:
+        if response.status_code != 206 or not response.headers.get("Content-Range", "").startswith("bytes 0-"):
+            return None
+        head = response.raw.read(size)
+    t, w, h, _ = view_grid(bounds, 600, 344)
+    with rasterio.Env(**GDAL), rasterio.io.MemoryFile(head) as data, data.open(overview_level=2) as src:
+        rgb, mask = _warp(src, "EPSG:3857", t, w, h)
+    if not mask.all():
+        return None
+    return picture(np.concatenate((rgb, (mask * 255).astype("uint8")[None])))
+
+
+def read(items, crs, t, width, height, boundary=None):
     """Join the image files of one scene on one grid -> uint8 (4, height, width): red, green, blue, alpha."""
     if len(items) > MAX_TILES:
         raise ValueError("Zoom in a little to see the images.")
@@ -480,20 +587,46 @@ def read(items, crs, t, width, height):
     def job(i):
         try:
             return _part(i["url"], crs, t, width, height)
-        except rasterio.errors.RasterioError:
+        except (rasterio.errors.RasterioError, OSError):
             return None
 
-    with ThreadPoolExecutor(8) as pool:
-        for got in pool.map(job, items):
-            if got is None:
-                errors += 1
-                continue
-            rgb, mask = got
-            new = mask & (out[3] == 0)
-            out[:3, new] = rgb[:, new]
-            out[3, new] = 255
+    # Limit peak memory on CPU laptops. A single file needs no extra worker.
+    def merge(got):
+        nonlocal errors
+        if got is None:
+            errors += 1
+            return
+        rgb, mask = got
+        new = mask & (out[3] == 0)
+        np.copyto(out[:3], rgb, where=new)
+        out[3, new] = 255
+
+    if len(items) == 1:
+        merge(job(items[0]))
+    else:
+        limit = min(4, max(1, 12_000_000 // (width * height)))
+        with ThreadPoolExecutor(limit) as pool:
+            for start in range(0, len(items), limit):
+                for got in pool.map(job, items[start:start + limit]):
+                    merge(got)
     if errors == len(items):
         raise ValueError("The image did not open. Please check the internet and try again.")
+    if errors:
+        raise ValueError("Part of this scene did not open. Retry or zoom in to a smaller view.")
+    if boundary is not None:
+        from rasterio.features import geometry_mask
+        from rasterio.transform import array_bounds
+        from rasterio.warp import transform_bounds, transform_geom
+
+        extent = shapely.box(*transform_bounds(crs, "EPSG:4326", *array_bounds(height, width, t)))
+        if not boundary.covers(extent):
+            cut = boundary.intersection(extent)
+            if cut.is_empty:
+                raise ValueError("No pixels in the selected country.")
+            polygon = transform_geom("EPSG:4326", crs, cut.__geo_interface__)
+            out[:, geometry_mask([polygon], (height, width), t)] = 0
+    if not out[3].any():
+        raise ValueError("No valid pixels here. Move back to the event or choose another date.")
     return out
 
 
@@ -508,7 +641,7 @@ def picture(rgba):
     return "data:image/webp;base64," + base64.b64encode(f.getvalue()).decode()
 
 
-def save_view(scene, bounds, path, tags=None, max_px=6000):
+def save_view(scene, bounds, path, tags=None, max_px=6000, boundary=None):
     """Save one scene inside (south, west, north, east) as a GeoTIFF in metres (UTM). Returns the pixel size."""
     from rasterio.warp import transform_bounds
 
@@ -516,15 +649,16 @@ def save_view(scene, bounds, path, tags=None, max_px=6000):
     zone = int(np.clip((w + e) / 2 // 6 + 31, 1, 60))
     crs = rasterio.crs.CRS.from_epsg((32600 if (s + n) / 2 >= 0 else 32700) + zone)
     x0, y0, x1, y1 = transform_bounds("EPSG:4326", crs, w, s, e, n)
-    px = round(max(scene["gsd"], max(x1 - x0, y1 - y0) / max_px), 2)
+    px = max(scene["gsd"], np.ceil(max(x1 - x0, y1 - y0) * 100 / max_px) / 100)
     width, height = int(np.ceil((x1 - x0) / px)), int(np.ceil((y1 - y0) / px))
     t = Affine(px, 0, x0, 0, -px, y1)
-    a = read(scene["items"], crs, t, width, height)
+    a = read(scene["items"], crs, t, width, height, boundary)
     with rasterio.open(
         path, "w", driver="GTiff", width=width, height=height, count=3, dtype="uint8", crs=crs, transform=t,
         photometric="RGB", compress="deflate", predictor=2, tiled=True, nodata=0, bigtiff="if_safer",
     ) as f:  # fmt: skip
         f.write(a[:3])
+        f.write_mask(a[3])
         f.descriptions = ("red", "green", "blue")
         f.update_tags(LICENSE="CC BY-NC 4.0", CREDIT="Maxar / Vantor Open Data Program", DATE=scene["date"], SCENE=scene["key"], **(tags or {}))
     return px

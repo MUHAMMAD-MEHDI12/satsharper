@@ -1,5 +1,12 @@
 # Changes
 
+## 0.6.0
+
+- Pakistan flood searches open two visually reviewed Sindh viewpoints. A named country excludes incidental coverage of neighbouring events and clips previews, outlines and GeoTIFFs.
+- Require centre coverage for comparison dates. Clear stale layers outside coverage and keep the basemap out of imagery gaps.
+- Indexed all 2,549 Pakistan footprints locally. Read dates concurrently, show a provisional overview on slower links and reuse recent views. Large downloads limit simultaneous reads.
+- Added panel minimization, Hide panels (H), Recenter and Clear. Corrected filtered navigation, marker selection, date selection and keyboard operation. Idle maps no longer poll layout every animation frame.
+
 ## 0.5.1
 
 - One slider for the whole map. The slider of the map library could leave extra lines in VS Code, so SatSharper now has its own. Its labels are at the bottom.

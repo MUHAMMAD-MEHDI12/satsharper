@@ -35,27 +35,36 @@ The default map opens at world extent. To start in Lahore use `ss.Map(center=(31
 
 ## Disaster images, before and after
 
-Click the **triangle** at the top right of the map. This needs no login and no GPU.
+Open the **triangle** at the top right. Type `Pakistan`, choose **Flood**, then press Enter or **Find**. The map opens a village in Sindh at 26.507831° N, 67.675129° E. Move the divider across the fields to see the difference between **28 April** and **3 September 2022**. Choose **Sindh · Canal** for a second comparison. **Recenter** returns to the selected site.
 
-1. Write a country, a place or a hazard, for example `nepal`, `derna` or `nepal flood`, and press Enter
-2. All events are listed, **newest first**, and the newest one opens on the map
-3. Move the slider. The labels show the real dates of the two images
-4. **Older** and **Newer** open the next event. **Left** and **Right** choose other dates. **Show all** shows every event as a point
-5. Drag or zoom the map, and the images follow. **Download** saves this view as GeoTIFF files
+- **Hide panels** at the far right or **H** with the map focused hides the controls while keeping the dates and divider. Repeat to restore them. The **−** buttons collapse the search and comparison panels separately. Use the triangle or **+** to reopen them.
+- Drag the divider or focus it and use **←**, **→**, **Home** and **End**. **Before** and **After** show one date at a time. Selectors show acquisition date, ground sample distance and cloud percentage. Unavailable actions are disabled.
+- **Show all** maps just the matching events. **Older** and **Newer** stay within those results. **Clear** resets both filters. **Close** removes disaster layers and restores any Sentinel-2 comparison.
+- The Maxar archive opens first. In a running notebook, newer Vantor entries load in the background. If a small TIFF overview is available, **Preview** appears while the full view loads. **Download** becomes available when loading finishes. It saves independent RGB GeoTIFFs for the current view and a source record. Pixel spacing can differ between dates. Large exports are limited to 6,000 pixels per side.
+- On a named country search, incidental coverage of a neighbouring event is excluded. Images and exports are masked to the bundled Natural Earth outline. Its generalized borders are approximate. Zoom in to level 14 or closer to load new areas.
 
 ```python
-ss.find_events("nepal")                       # a table, newest first
-m.events.search("nepal")
-m.events.open("India-Floods-Oct-2023")        # South Lhonak glacial lake, Sikkim
+import satsharper as ss
+
+m = ss.Map()
+m.events.search("Pakistan", "Flood")
+m
 ```
 
-- The images come from [Maxar Open Data](https://registry.opendata.aws/maxar-open-data/) (55 events, 2015 to 2025) and [Vantor Open Data](https://registry.opendata.aws/vantor-open-data/) (2026 onwards, read live). Maxar is now called Vantor.
-- Free images exist only for big disasters. A country with no such event has no result.
-- Some events have images from only one side. The map then says so and compares the oldest and the newest image.
-- **Licence: CC BY-NC 4.0.** Give credit to Maxar or Vantor. Commercial use is not allowed.
-- These are RGB pictures for looking and mapping. The values are not reflectance, so they are not a reference for the Verify tool.
-- For events where only the month is known, images from the first day of that month count as after the event.
-- Footprints of the older events: [opengeos/maxar-open-data](https://github.com/opengeos/maxar-open-data). Country outlines: Natural Earth.
+For a table, use `ss.find_events("Pakistan", "Flood")`. Open a known collection with `m.events.open("pakistan-flooding22")`. Locations passed as `at=(longitude, latitude)` must have coverage.
+
+### Interpreting the comparison
+
+A disaster label describes a collection. Visibility of floodwater varies with place and acquisition time. The two Sindh views were selected by visually comparing the RGB scenes. They are examples, not a validated flood extent. [UNOSAT's regional assessment](https://unosat.org/products/3352) provides independent context for early September 2022.
+
+| View | Before · 2022-04-28 | After · 2022-09-03 |
+| --- | --- | --- |
+| Sindh · Village | 1040010076369100 | 10300100D9410100 |
+| Sindh · Canal | 1040010076369100 | 10300100D9316B00 |
+
+Both dates must cover the map centre. Gaps are grey, and missing coverage clears the old comparison. If the collection covers only one phase, the map identifies it and labels different dates **Earlier** and **Later**. For events with only a month, the first of that month divides the phases.
+
+[Maxar Open Data](https://registry.opendata.aws/maxar-open-data/) and [Vantor Open Data](https://registry.opendata.aws/vantor-open-data/) provide RGB imagery for selected events. Credit the provider and follow [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/). RGB values are unsuitable as a reflectance reference in **Verify**. The bundled Pakistan index contains metadata only, derived from [opengeos/maxar-open-data](https://github.com/opengeos/maxar-open-data). Regenerate it with `python scripts/build_pakistan_index.py`.
 
 ## Choose a method
 

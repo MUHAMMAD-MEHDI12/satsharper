@@ -347,3 +347,78 @@ def test_superseded_async_reads_do_not_restore_old_layers(world, tmp_path, monke
         assert not p._cache and m.base.opacity == 1
 
     asyncio.run(exercise())
+
+
+def test_dates_on_the_map_and_in_python(world):
+    import GeoAstra
+    p = GeoAstra.Map().events
+    dates = {"start": "2023-09-13", "end": "2023-09-13"}
+    table = GeoAstra.find_events("Libya", "flood", **dates)
+    assert list(table.id) == ["Libya-Floods-Sept-2023"]
+    p.search("Libya", "Flood", **dates)
+    assert p.pair[0]["date"] == dates["start"] and p.pair[1] is None
+    assert GeoAstra.image(side="after").date == dates["start"]
+    assert not p.right.options
+    with pytest.raises(ValueError, match="left or right"):
+        GeoAstra.image(side="before")
+    with pytest.raises(ValueError, match="start date"):
+        p.search("Libya", start="2024-10-10", end="2023-10-10")
+    with pytest.raises(ValueError, match="year-month-day"):
+        GeoAstra.find_events("Libya", start="tomorrow")
+    p.clear.click()
+    assert p.start.value is p.end.value is None
+    assert not p._pixels and not p._images
+    with pytest.raises(ValueError, match="No free"):
+        p.search("Libya", "Flood", start="2030-01-01")
+
+
+def test_disaster_inspector_follows_visible_side(world):
+    m = ss.Map()
+    p = m.events
+    p.search("Derna", "Flood")
+    m.map.set_trait("bounds", ((LAT - 0.002, LON - 0.002), (LAT + 0.002, LON + 0.002)))
+    p.inspect.value = True
+    assert m.inspect_button.value
+    for lon, date, value in [(LON - 0.001, "2023-07-01", 60), (LON + 0.001, "2023-09-13", 160)]:
+        m._inspect(type="click", coordinates=(LAT, lon))
+        assert date in m.readout.value and f"red</b> {value}" in m.readout.value
+        assert "RGB level" in m.readout.value
+    p.mode.value = "Before"
+    m._inspect(type="click", coordinates=(LAT, LON + 0.001))
+    assert "2023-07-01" in m.readout.value
+    assert ss.image().sample(LAT, LON + 0.001)["red"] == 60
+    assert ss.image(side="right").sample(LAT, LON + 0.001)["green"] == 160
+    assert np.isnan(ss.image().sample(1, 1)["blue"])
+    p.close()
+    with pytest.raises(ValueError, match="Load"):
+        ss.bands()
+
+
+def test_async_live_dates_and_close(world, monkeypatch):
+    import asyncio
+    import threading
+
+    async def exercise():
+        m = ss.Map()
+        p = m.events
+        p.search("Libya", "Flood", start="2026-08-01", end="2026-08-12")
+        await m.wait()
+        assert p.event.id == "Libya-Flooding-Aug-2026" and m.image().date == "2026-08-12"
+        assert not m._statuses
+        started, release = threading.Event(), threading.Event()
+        original = p.catalog.spot
+
+        def stalled(*args, **kwargs):
+            started.set()
+            release.wait(3)
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(p.catalog, "spot", stalled)
+        p.search("Libya", "Flood")
+        assert await asyncio.to_thread(started.wait, 2)
+        p.close()
+        release.set()
+        await asyncio.sleep(0.05)
+        assert not m._statuses and not p.event and not p._images
+
+    asyncio.run(exercise())

@@ -206,9 +206,9 @@ class OpenData:
     API = "https://planetarycomputer.microsoft.com/api"
     GDAL = dict(
         GDAL_DISABLE_READDIR_ON_OPEN="EMPTY_DIR",
-        GDAL_HTTP_MAX_RETRY="4",
+        GDAL_HTTP_MAX_RETRY="1",
         GDAL_HTTP_RETRY_DELAY="1",
-        GDAL_HTTP_TIMEOUT="60",
+        GDAL_HTTP_CONNECTTIMEOUT="6", GDAL_HTTP_TIMEOUT="22",
     )
     BAD = BAD
 
@@ -223,7 +223,7 @@ class OpenData:
 
         for i in range(3):
             try:
-                r = requests.request(method, url, timeout=60, **k)
+                r = requests.request(method, url, timeout=(6, 18), **k)
                 if r.status_code == 429 or r.status_code >= 500:
                     raise requests.HTTPError(str(r.status_code))
                 r.raise_for_status()
@@ -256,9 +256,11 @@ class OpenData:
             # Notebook runtimes may configure a Python-specific CA bundle.
             # Read through Python's verified HTTPS transport in that case.
             try:
+                import aiohttp
                 import fsspec
 
-                fs = fsspec.filesystem("http", client_kwargs={"trust_env": True}, block_size=524288)
+                options = {"trust_env": True, "timeout": aiohttp.ClientTimeout(total=25, connect=6)}
+                fs = fsspec.filesystem("http", client_kwargs=options, block_size=524288)
                 return rasterio.open(signed, opener=fs)
             except (ImportError, OSError, ValueError, rasterio.errors.RasterioError):
                 raise ValueError("Cannot open imagery. Check the local CA configuration.") from None
@@ -345,9 +347,12 @@ class OpenData:
             except rasterio.errors.RasterioError:
                 return None
 
+        from .jobs import checkpoint
+
         marks = []
         with ThreadPoolExecutor(6) as pool:
             for j in range(0, len(items), 6):
+                checkpoint()
                 marks.extend(pool.map(look, items[j : j + 6]))
                 if sum(m == (1.0, 1.0) for m in marks) >= limit:
                     break

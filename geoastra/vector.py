@@ -44,6 +44,12 @@ HELP = "Shapefile, GeoJSON, TopoJSON, KML, KMZ, GeoPackage, GML, GPX, FlatGeobuf
 def read_vector(files, crs=None):
     """files: a path ("area.shp"), or uploaded files as {name: bytes}. Gives all shapes in latitude and longitude.
     crs: only needed when the file itself does not say its coordinate system, for example "EPSG:32643"."""
+    import geopandas as gpd
+
+    if isinstance(files, gpd.GeoSeries):
+        files = gpd.GeoDataFrame(geometry=files)
+    if isinstance(files, gpd.GeoDataFrame):
+        return _to_lonlat(files.copy(), crs, "GeoDataFrame")
     if not isinstance(files, dict):
         path = os.path.expanduser(os.fspath(files))
         if not os.path.exists(path):

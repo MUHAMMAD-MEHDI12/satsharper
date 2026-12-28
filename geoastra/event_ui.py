@@ -19,6 +19,8 @@ from rasterio.errors import RasterioError
 
 from . import events as E
 from .sources import search_place
+from .jobs import Job, background
+from .raster import Image
 
 SLIDER, BEFORE, AFTER = "Slider", "Before", "After"
 LEFT, RIGHT = "#2F7BD9", "#E8590C"
@@ -40,7 +42,9 @@ class EventPanel:
         self._pending = self._refresh = self._drawing = None
         self._at = self._origin = self._base_opacity = None
         self._searched = False
-        self._shown = None
+        self._shown = self._pixels = None
+        self._dates, self._auto = {}, False
+        self._job = Job(lambda label: host._status("event", label), self._error)
         full = W.Layout(width="100%")
         name = {"description_width": "52px"}
         self.text = W.Text(
@@ -52,6 +56,12 @@ class EventPanel:
         self.hazard = W.Dropdown(
             options=["All", *E.HAZARDS], value="All", description="Hazard", style=name, layout=full
         )
+        self.start, self.end = [
+            W.DatePicker(description=title, style=name, layout=W.Layout(width="100%"))
+            for title in ("From", "To")
+        ]
+        self.dates = W.Accordion(children=[W.VBox([self.start, self.end])], selected_index=None,
+                                 titles=("Image dates · Any time",), layout=full)
         self.list = W.Select(options=[], rows=5, layout=W.Layout(width="100%", height="104px"))
         self.clear = button("Clear", "ss-plain", "", "48px", "Clear country and hazard")
         self.collapse = button("−", "ss-plain", "", "30px", "Collapse disaster search")
@@ -74,6 +84,7 @@ class EventPanel:
                 head,
                 row(self.text, self.go),
                 self.hazard,
+                self.dates,
                 self.list,
                 row(self.newer, self.older, self.all),
                 self.location,
@@ -91,9 +102,13 @@ class EventPanel:
         self.mode = W.ToggleButtons(options=[SLIDER, BEFORE, AFTER], style={"button_width": "62px"})
         self.save = button("Download", "ss-blue", "download", "100px", "Save this view as GeoTIFF files")
         self.quit = button("Close", "ss-plain", "", "62px", "Close the disaster images")
+        self.inspect = W.ToggleButton(description="Inspect", icon="eyedropper",
+                                      layout=W.Layout(width="90px", height="32px"))
+        self.inspect.add_class("ss-plain")
+        self._inspect_link = W.link((self.inspect, "value"), (host.inspect_button, "value"))
         self.bar = W.VBox(
-            [self.title, W.HBox([self.mode, self.save, self.quit], layout=W.Layout(align_items="center", flex_flow="row wrap"))],
-            layout=W.Layout(padding="6px 8px", display="none", max_width="min(86vw,440px)"),
+            [self.title, host.readout, W.HBox([self.mode, self.inspect, self.save, self.quit], layout=W.Layout(align_items="center", flex_flow="row wrap"))],
+            layout=W.Layout(padding="6px 8px", display="none", max_width="min(86vw,492px)"),
         )
         self.bar.add_class("geoastra").add_class("ss-compare")
         host.map.add(L.WidgetControl(widget=self.bar, position="bottomleft", transparent_bg=True))
@@ -101,6 +116,8 @@ class EventPanel:
         self.go.on_click(self._safe(self._typed))
         self.text.observe(self._queue, "value")
         self.hazard.observe(self._queue, "value")
+        for picker in (self.start, self.end):
+            picker.observe(self._queue, "value")
         self.collapse.on_click(lambda _: self.host._pane(None))
         self.clear.on_click(self._safe(lambda: self.search("", go=False)))
         self.home.on_click(self._safe(self._recenter))
@@ -112,13 +129,17 @@ class EventPanel:
         self.left.observe(self._safe(self._sides), "value")
         self.right.observe(self._safe(self._sides), "value")
         self.mode.observe(lambda c: c["new"] and self.event and not self._busy and self._show(c["new"]), "value")
-        self.save.on_click(self._safe(self.download))
+        self.save.on_click(self._safe(lambda: self.download(interactive=True)))
         self.quit.on_click(lambda _: self.close())
         host.map.observe(self._moved, "bounds")
 
     # ---------------- small helpers ----------------
     def _say(self, text, color="#1F2933"):
         self.msg.value = f"<div style='color:{color};line-height:1.45;padding:4px 2px'>{text}</div>" if text else ""
+
+    def _error(self, exc):
+        self._say(escape(str(exc).split("?")[0][:240]), "#C92A2A")
+        self.host._pane("events")
 
     def _safe(self, work):
         def f(_=None):
@@ -164,7 +185,19 @@ class EventPanel:
             self._safe(self._typed)()
 
     def _typed(self):
-        self.search(self.text.value, self.hazard.value)
+        if self._pending:
+            self._pending.cancel()
+            self._pending = None
+        try:
+            E.date_range(self.start.value, self.end.value)
+        except ValueError:
+            self.cancel()
+            self._drop_images()
+            self._clear_pins()
+            self._set_list([])
+            self.dates.set_title(0, "Check image dates")
+            raise
+        self.search(self.text.value, self.hazard.value, start=self.start.value, end=self.end.value)
 
     def _update_catalog(self):
         """Show the local archive immediately in a notebook. Merge live results without moving the map."""
@@ -178,35 +211,55 @@ class EventPanel:
 
         async def refresh():
             try:
-                await asyncio.to_thread(self.catalog.refresh)
+                await background(self.catalog.refresh, timeout=60)
                 if not self._searched or self._at or self._pending:
                     return
-                hits = self.catalog.search(self.text.value, self.hazard.value)
+                hits = self.catalog.search(self.text.value, self.hazard.value, **self._dates)
+                waiting = not self.found and self._auto
                 if not hits and not self.found:
                     self._say("No free disaster images match these filters. " + self.catalog.note, "#B35900")
                 if hits and hits != self.found:
                     with self._hold():
                         self._set_list(hits)
-                        if self.event in hits:
+                        if waiting:
+                            self._auto = False
+                            self.open(hits[0])
+                        elif self.event in hits:
                             self.list.value = self.event.id
                             self._navigation()
                         elif not self.event:
                             self._say(f"{len(hits)} matching events. Select one to open it.")
                             if self._pins is not None:
                                 self.overview()
+            except Exception as exc:
+                if not self.found:
+                    self._error(exc)
             finally:
-                self._refresh = None
+                if self._refresh is asyncio.current_task():
+                    self._auto = False
+                    self._refresh = None
+                    self.host._status("catalog", "")
 
+        self.host._status("catalog", "Updating event list…")
         self._refresh = loop.create_task(refresh())
 
-    def search(self, text="", hazard="All", go=True):
+    def search(self, text="", hazard="All", go=True, *, start=None, end=None):
         """Find events for a country, a place or a hazard, newest first."""
         if self._pending:
             self._pending.cancel()
             self._pending = None
         text, hazard = text.strip(), (hazard or "All").strip().title()
         with self._hold():
+            a, b = E.date_range(start, end)
+            self._dates = dict(start=a, end=b)
             self.text.value, self.hazard.value = text, hazard
+            self.start.value, self.end.value = a, b
+            dates = f"{a or 'Any'} → {b or 'Any'}" if a or b else "Image dates · Any time"
+            self.dates.set_title(0, dates)
+            self._job.cancel()
+            self._auto = False
+            if go:
+                self.host._pane("events")
             return self._search(text, hazard, go)
 
     def _search(self, text, hazard, go):
@@ -214,20 +267,42 @@ class EventPanel:
         self._searched = True
         self._country, self._at = self.catalog.named(text), None
         self._update_catalog()
-        found = self.catalog.search(text, hazard)
+        found = self.catalog.search(text, hazard, **self._dates)
         if text and not found and not self._country:
-            try:
-                _, la, lo, box = search_place(text, 1)[0]
-                found = [e for e in self.catalog.near(la, lo, box) if hazard == "All" or e.hazard == hazard]
-                self._at = (lo, la) if found else None
-            except ValueError:
-                pass
+            self._drop_images()
+            self._clear_pins()
+            self._set_list([])
+            eligible = self.catalog.search("", hazard, **self._dates)
+
+            def locate(_):
+                try:
+                    _, la, lo, box = search_place(text, 1)[0]
+                except (ValueError, IndexError):
+                    return [], None
+                events = [e for e in self.catalog.near(la, lo, box) if e in eligible]
+                return events, (lo, la) if events else None
+
+            def located(result):
+                with self._hold():
+                    events, self._at = result
+                    hits = self.catalog.search(text, hazard, **self._dates)
+                    if hits:
+                        self._at = None
+                    return self._results(hits or events, text, hazard, go)
+
+            return self._job.start("Finding place…", locate, located, timeout=36)
+        return self._results(found, text, hazard, go)
+
+    def _results(self, found, text, hazard, go):
         self._set_list(found)
         if not found:
-            self.close()
+            self._drop_images()
+            self._clear_pins()
             message = f"No free disaster images for “{text or hazard}” with this filter."
             if self._refresh:
-                message += " Checking the live catalogue…"
+                self._auto = go
+                self._say("Checking the live catalogue for these dates…", "#5F6B7A")
+                return []
             self._say(escape(message), "#B35900")
             raise ValueError(message)
         what = f"for {text}" if text else "in the world"
@@ -267,6 +342,7 @@ class EventPanel:
 
     def overview(self):
         """Show every event of the list as a point on the map."""
+        self._auto = False
         self._drop_images()
         self._clear_pins()
         if not self.found:
@@ -303,27 +379,44 @@ class EventPanel:
     def _clear_pins(self):
         if self._pins is not None:
             self.host.map.remove(self._pins)
+            for pin in self._pins.layers:
+                pin.popup.close()
+                pin.close()
+            self._pins.close()
             self._pins = None
 
     # ---------------- open one event ----------------
     def open(self, event, at=None):
         """Open an event (its id also works): the best place, the last image before and the first image after."""
-        if isinstance(event, str):
-            if not any(e.id == event for e in self.catalog.events):
-                self.catalog.refresh()
-            known = {e.id: e for e in self.catalog.events}
-            if event not in known:
-                raise ValueError(f"There is no event with the name {event}. See geoastra.find_events()")
-            event = known[event]
-        with self._hold():
-            return self._open(event, at)
-
-    def _open(self, event, at):
+        self._auto = False
         self._drop_images()
         self._clear_pins()
+        self.host._job.cancel()
         self.host._pane("events")
-        self._say(f"Opening {escape(event.title)}…", "#5F6B7A")
-        lon, lat = self.catalog.spot(event, at, self._country)
+        title = event if isinstance(event, str) else event.title
+        self._say(f"Opening {escape(title)}…", "#5F6B7A")
+        country, dates = self._country, self._dates
+
+        def prepare(_):
+            item = event
+            if isinstance(item, str):
+                if not any(e.id == item for e in self.catalog.events):
+                    self.catalog.refresh()
+                item = next((e for e in self.catalog.events if e.id == item), None)
+                if item is None:
+                    raise ValueError("Unknown event. See GeoAstra.find_events().")
+            point = self.catalog.spot(item, at, country, fast=True, **dates)
+            return item, point
+
+        def ready(result):
+            with self._hold():
+                return self._opened(*result)
+
+        local = getattr(event, "id", event) == "pakistan-flooding22" and not any(dates.values())
+        return self._job.start("Finding image coverage…", prepare, ready, interactive=not local)
+
+    def _opened(self, event, point):
+        lon, lat = point
         self.event = event
         self._origin = lon, lat
         sites = E.SITES.get(event.id, {})
@@ -340,6 +433,8 @@ class EventPanel:
         self.about.value = (
             f'<div class="ss-stat"><b>{escape(event.title)}</b> · {escape(place)}<br>'
             f"{event.source} · {event.images:,} files · Event {event.when}</div>"
+            + (f'<div class="ss-note">{event.missing} image records could not be loaded. Coverage may be incomplete.</div>'
+               if event.missing else "")
             + ('<div class="ss-note">Flood collection · Water may vary by location and date. RGB imagery only.</div>'
                if event.hazard == "Flood" else "")
             + (f'<div class="ss-note">{about}</div>' if about else "")
@@ -416,7 +511,7 @@ class EventPanel:
 
     def _load(self, bounds, size, new):
         keep = (None, None) if new else tuple(s and s["key"] for s in self.pair)
-        self.scenes = [s for s in self.catalog.scenes(self.event, bounds, self._country) if s["centre"]]
+        self.scenes = [s for s in self.catalog.scenes(self.event, bounds, self._country, **self._dates) if s["centre"]]
         self._view = (bounds, size)
         if not self.scenes:
             self._clear_view()
@@ -433,6 +528,7 @@ class EventPanel:
         start = time.monotonic()
         bounds, size = self._view
         self.save.disabled = True
+        self.host._reset_readout()
         self._say("Loading the selected dates…", "#5F6B7A")
         # Preview at screen resolution, bounded by source detail. Downloads use the source grid.
         metres = (bounds[3] - bounds[1]) * 111320 * np.cos(np.radians(bounds[0])) / size[0]
@@ -447,7 +543,7 @@ class EventPanel:
         def picture(job):
             key, scene = job
             a = E.read(scene["items"], "EPSG:3857", t, width, height, boundary)
-            return key, (E.picture(a), float(np.count_nonzero(a[3]) / a[3].size))
+            return key, (E.picture(a), float(np.count_nonzero(a[3]) / a[3].size), a)
 
         def fetch():
             if len(pending) == 1:
@@ -458,8 +554,9 @@ class EventPanel:
         def publish(results):
             self._cache.update(results)
             values = [self._cache[key] for key in keys]
-            while len(self._cache) > 10:
+            while sum(v[2].nbytes + len(v[0]) for v in self._cache.values()) > 40_000_000 or len(self._cache) > 8:
                 self._cache.pop(next(iter(self._cache)))
+            self._pixels = (t, [v[2] for v in values])
             self._display([v[0] for v in values], box, start, min(v[1] for v in values))
 
         if not pending:
@@ -485,7 +582,7 @@ class EventPanel:
             await asyncio.sleep(0.75)
             try:
                 pictures = await asyncio.gather(*(
-                    asyncio.to_thread(E.overview, s["items"][0]["url"], bounds) for s in present
+                    background(lambda s=s: E.overview(s["items"][0]["url"], bounds), 15) for s in present
                 ))
             except (OSError, ValueError, RasterioError):
                 return
@@ -495,19 +592,53 @@ class EventPanel:
         async def finish():
             quick = loop.create_task(first_paint())
             try:
-                results = await asyncio.to_thread(fetch)
+                results = await background(fetch)
                 if self._drawing is asyncio.current_task():
                     publish(results)
             except Exception as exc:
                 if self._drawing is asyncio.current_task():
                     self._clear_view()
-                    self._say(escape(str(exc)), "#C92A2A")
+                    self._error(exc)
             finally:
                 quick.cancel()
                 if self._drawing is asyncio.current_task():
                     self._drawing = None
+                    self.host._status("draw", "")
 
+        self.host._status("draw", "Loading imagery…")
         owner = self._drawing = loop.create_task(finish())
+
+    def image(self, side=None, *, point=None):
+        """Numeric RGB on the loaded map grid, before WebP encoding. Never inspect a preview."""
+        if not self._pixels or self._drawing or not self._images:
+            raise ValueError("Wait for the selected imagery to finish loading.")
+        grid, arrays = self._pixels
+        if side is None:
+            index = int(len(arrays) == 2 and self.mode.value != BEFORE)
+        elif side in ("left", "right"):
+            index = int(side == "right")
+        elif side in ("before", "after"):
+            matches = [k for k, s in enumerate(self.pair) if s and s["before"] == (side == "before")]
+            if len(matches) != 1:
+                raise ValueError("Choose left or right for the available dates.")
+            index = matches[0]
+        else:
+            raise ValueError("Choose left, right, before or after.")
+        if index >= len(arrays):
+            raise ValueError("There is only one image. Use the left side.")
+        scene, rgba = self.pair[index], arrays[index]
+        if point is not None:
+            from .raster import _pixel
+            r, c = _pixel("EPSG:3857", grid, point, rgba.shape)
+            grid = grid * E.Affine.translation(c, r)
+            rgba = rgba[:, r:r+1, c:c+1]
+        data = rgba[:3].astype("float32")
+        data[:, rgba[3] == 0] = np.nan
+        return Image(data, "EPSG:3857", grid, ("red", "green", "blue"), units="RGB level",
+                     tags=dict(DATE=scene["date"], SCENE=scene["key"], EVENT=self.event.id,
+                               CREDIT=E.LICENSE, COUNTRY_FILTER=self._country or "All"),
+                     label=f"{self.event.source} · resampled view")
+
 
     def _display(self, pictures, box, start, coverage, provisional=False):
         both = len(pictures) == 2
@@ -521,7 +652,9 @@ class EventPanel:
         fresh = {BEFORE, AFTER} & set(self._images) != {n for n, x in zip((BEFORE, AFTER), pictures) if x}
         for side in list(self._images):
             if fresh:
-                self.host.map.remove(self._images.pop(side))
+                layer = self._images.pop(side)
+                self.host.map.remove(layer)
+                layer.close()
         for side, address, pane in ((BEFORE, pictures[0], "ev_low"), (AFTER, pictures[1], "ev_high")):
             if address is None:
                 continue
@@ -600,6 +733,7 @@ class EventPanel:
     # ---------------- layers ----------------
     def _show(self, what):
         """Slider, Before or After. The two pictures stay on the map; only their visibility changes."""
+        self.host._reset_readout()
         both = len(self._images) == 2
         for side, layer in self._images.items():
             layer.visible = what in (SLIDER, side) or not both
@@ -617,6 +751,7 @@ class EventPanel:
             if self._drawing is not asyncio.current_task():
                 self._drawing.cancel()
             self._drawing = None
+            self.host._status("draw", "")
 
     def _clear_view(self):
         self._cancel_draw()
@@ -625,6 +760,9 @@ class EventPanel:
         for layer in [*self._images.values(), *([self._lines[1]] if self._lines else [])]:
             if layer in self.host.map.layers:
                 self.host.map.remove(layer)
+            layer.close()
+        self._pixels = None
+        self.host._reset_readout()
         self._images, self._lines, self._shown = {}, None, None
         self.save.disabled = True
         if self._base_opacity is not None:
@@ -633,6 +771,7 @@ class EventPanel:
         self.bar.layout.display = "none"
 
     def _drop_images(self):
+        self._job.cancel()
         if self._timer:
             self._timer.cancel()
         self._clear_view()
@@ -640,8 +779,20 @@ class EventPanel:
         self.location.layout.display = self.pick_box.layout.display = "none"
         self.about.value = ""
 
+    def cancel(self):
+        self._auto = self._searched = False
+        for handle in (self._refresh, self._pending, self._timer):
+            if handle:
+                handle.cancel()
+        self._refresh = self._pending = self._timer = None
+        self.host._status("catalog", "")
+        self._job.cancel()
+        if self._drawing:
+            self._clear_view()
+
     def close(self):
         """Remove the disaster images. Your Sentinel-2 work stays."""
+        self.cancel()
         self._drop_images()
         self._clear_pins()
         self._navigation()
@@ -688,7 +839,7 @@ class EventPanel:
         self.load(self._around((n + s) / 2, (w + e) / 2, zoom, *size), size)
 
     # ---------------- download ----------------
-    def download(self):
+    def download(self, *, interactive=False):
         """Save this view as GeoTIFF files in metres, with a small text about the source. Returns the zip."""
         if not self.event or not self._view or self.save.disabled or self._drawing or self.host.map.zoom < MIN_ZOOM:
             raise ValueError("Wait for a covered view to finish loading before downloading.")
@@ -721,16 +872,25 @@ class EventPanel:
         # Save both dates together for small areas. Bound RAM on larger exports.
         span = max(bounds[3] - bounds[1], bounds[2] - bounds[0]) * 111320
         workers = 2 if span < min(s["gsd"] for _, s in jobs) * 3500 else 1
-        with ThreadPoolExecutor(workers) as pool:
-            for details in pool.map(export, jobs):
-                text.extend(details)
-        text += [f"Country filter: {self._country or 'All'} (Natural Earth)", f"View (S,W,N,E): {bounds}"]
-        text += ["", E.LICENSE, "https://creativecommons.org/licenses/by-nc/4.0/", "RGB pictures for looking and mapping. The values are not reflectance."]
-        (d / "source.txt").write_text("\n".join(text), encoding="utf-8")
-        z = d.with_suffix(".zip")
-        with zipfile.ZipFile(z, "w", zipfile.ZIP_STORED) as f:
-            for path in sorted(d.iterdir()):
-                f.write(path, path.name)
+        country = self._country or "All"
+
+        def save(_):
+            notes = text.copy()
+            with ThreadPoolExecutor(workers) as pool:
+                for details in pool.map(export, jobs):
+                    notes.extend(details)
+            notes += [f"Country filter: {country} (Natural Earth)", f"View (S,W,N,E): {bounds}"]
+            notes += ["", E.LICENSE, "https://creativecommons.org/licenses/by-nc/4.0/", "RGB pictures for looking and mapping. The values are not reflectance."]
+            (d / "source.txt").write_text("\n".join(notes), encoding="utf-8")
+            z = d.with_suffix(".zip")
+            with zipfile.ZipFile(z, "w", zipfile.ZIP_STORED) as f:
+                for path in sorted(d.iterdir()):
+                    f.write(path, path.name)
+            return z
+
+        return self._job.start("Downloading GeoTIFFs…", save, self._saved, timeout=180, interactive=interactive)
+
+    def _saved(self, z):
         self._say(f"&#10004; Saved: {escape(str(z))}", "#007465")
         try:
             from google.colab import files

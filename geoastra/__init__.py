@@ -7,7 +7,8 @@ m
 
 from ._version import __version__
 from .core import check, read_low_res, super_resolve
-from .events import find_events
+from .events import find_events, find_events_async
+from .raster import Image, bands, image, open_image, show, to_numpy, _activate
 from .vector import read_vector
 from .validation import reduced_resolution, validate_reference
 
@@ -66,7 +67,7 @@ def super_resolution(
     m = GeoAstra(images, model=model, center=center, zoom=zoom, folder=folder, method=method, seed=seed)
     if area is not None:
         m.add_vector(area)
-    return m
+    return _activate(m)
 
 
 def Map(center=(20.0, 0.0), zoom=2, **kwargs):
@@ -108,8 +109,10 @@ def sharpen(image, output=None, model=None, *, method="cpu", seed=42, encoding="
 
 __all__ = [
     "Map",
+    "Image", "bands", "image", "open_image", "show", "to_numpy",
     "super_resolution",
     "find_events",
+    "find_events_async",
     "sharpen",
     "read_vector",
     "super_resolve",

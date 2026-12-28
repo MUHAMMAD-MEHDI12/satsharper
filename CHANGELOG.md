@@ -1,5 +1,11 @@
 # Changes
 
+## 0.8.0
+
+- Added `GeoAstra.show()`, `image()`, `bands()`, `to_numpy()` and `open_image()`. Read and write georeferenced arrays, sample GeoPandas points and display layers in geemap and leafmap widgets.
+- Added inclusive disaster acquisition dates, a live Nepal example and a click inspector for either side of a comparison. The inspector labels RGB levels, measured reflectance and estimated pixels.
+- Moved interactive searches, scene reads, exports and reconstruction into bounded background jobs. Added Stop, timeouts and checks against stale results. Limit cached previews and close replaced layers.
+
 ## 0.7.0
 
 - SatSharper is now **GeoAstra**. Use `import GeoAstra as ga` or `import geoastra as ga`. The previous top-level import still works.

@@ -147,6 +147,8 @@ def save_tif(path, a, crs, transform, names, tags=None):
             dn = np.rint(part * 10000).clip(0, 65535).astype("uint16")
             f.write(dn, window=rasterio.windows.Window(0, r, a.shape[2], dn.shape[1]))
         f.scales = (0.0001,) * a.shape[0]
+        if list(names) == NAMES:
+            f.units = ("reflectance",) * len(names)
         for i, n in enumerate(names, 1):
             f.set_band_description(i, n)
         f.update_tags(**(tags or {}))

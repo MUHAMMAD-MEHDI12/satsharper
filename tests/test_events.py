@@ -75,13 +75,13 @@ def world(tmp_path, monkeypatch):
         raise ValueError("no internet in tests")
 
     monkeypatch.setattr(E, "_get", get)
-    monkeypatch.setattr(E, "_catalog", None)
+    monkeypatch.setattr(E, "_catalog", E.Catalog(bundled=False))
     monkeypatch.setattr("geoastra.event_ui.search_place", no_place)
     return calls
 
 
 def test_search_words_countries_and_spelling():
-    c = E.Catalog()
+    c = E.Catalog(bundled=False)
     ids = lambda q, h=None: [e.id for e in c.search(q, h)]
     assert ids("nepal") == ["Nepal-Floods-Sept-2024", "Nepal-Earthquake-Nov-2023", "Nepal-Earthquake-Apr-2015"]
     assert ids("Hazards in Nepal") == ids("nepal") and ids("nepal flood") == ["Nepal-Floods-Sept-2024"]
@@ -96,7 +96,7 @@ def test_search_words_countries_and_spelling():
 
 
 def test_new_events_come_from_the_live_list(world):
-    table = ss.find_events("libya")
+    table = ss.find_events("libya", live=True)
     assert list(table.id) == ["Libya-Flooding-Aug-2026", "Libya-Floods-Sept-2023"]
     assert table.iloc[0].countries == "Libya" and table.iloc[0].hazard == "Flood" and table.iloc[0].date == "2026-08-09"
     n = len(world)
@@ -109,7 +109,7 @@ def test_older_events_work_when_the_live_list_is_down(monkeypatch):
         raise requests.ConnectionError()
 
     monkeypatch.setattr(E, "_get", down)
-    c = E.Catalog()
+    c = E.Catalog(bundled=False)
     c.refresh()
     assert len(c.search("nepal")) == 3 and "older events" in c.note
     with pytest.raises(ValueError, match="did not open"):
@@ -162,6 +162,8 @@ def test_panel_from_search_to_slider_and_back(world, tmp_path):
     p.button.click()
     assert p.box.layout.display == "" and len(p.list.options) == 56
     p.text.value = "libya"
+    assert p.event is None
+    p.go.click()
     assert [o[1] for o in p.list.options] == ["Libya-Flooding-Aug-2026", "Libya-Floods-Sept-2023"]
     assert p.event.id == "Libya-Flooding-Aug-2026" and on(), p.msg.value
     assert "&lt;b&gt;rain" in p.about.value and "2026-08-12" in p.title.value
@@ -338,8 +340,8 @@ def test_superseded_async_reads_do_not_restore_old_layers(world, tmp_path, monke
         p.hazard.value = "Flood"
         p.go.click()
         assert p._pending is None
-        job = p._drawing
         assert await asyncio.to_thread(started.wait, 2)
+        job = p._drawing
         p.clear.click()
         release.set()
         await asyncio.gather(job, return_exceptions=True)
@@ -420,5 +422,110 @@ def test_async_live_dates_and_close(world, monkeypatch):
         release.set()
         await asyncio.sleep(0.05)
         assert not m._statuses and not p.event and not p._images
+
+    asyncio.run(exercise())
+
+
+def test_bundled_provider_search_and_footprints(monkeypatch):
+    monkeypatch.setattr(E, "_get", lambda *_: pytest.fail("Unexpected network call"))
+    monkeypatch.setattr(E, "_catalog", None)
+    c = E.catalog()
+    assert len(ss.find_events(source="maxar")) == 55
+    assert len(ss.find_events(source="Vantor")) == 12
+    assert len(ss.find_events("Pakistan", source="Vantor")) == 0
+    with pytest.raises(ValueError, match="Vantor"):
+        c.search(source="unknown")
+    for provider, year in (("Maxar", 2024), ("Vantor", 2026)):
+        [e] = c.search("Nepal","Flood",source=provider)
+        assert e.start.year == year
+        assert len(c.items(e)) == e.images and not e.missing
+        lon, lat = c.spot(e, country="Nepal", fast=True)
+        scenes = c.scenes(e, (lat-.002,lon-.003,lat+.002,lon+.003), country="Nepal")
+        assert all(E.choose(scenes))
+
+
+def test_typing_filters_without_fetching_or_moving_map(world, tmp_path, monkeypatch):
+    m = ss.Map(folder=tmp_path)
+    p = m.events
+    p.button.click()
+    assert p._pins is None
+    p.source.value = "Maxar"
+    p.text.value = "Pakistan"
+    p.hazard.value = "Flood"
+    assert len(p.found) == 1 and not p.event and p._pixels is None
+    assert p.filters.layout.display == "" and p.selected.layout.display == "none"
+    p.text.value = "Libya"
+    p.source.value = "Vantor"
+    assert [x.id for x in p.found] == ["Libya-Flooding-Aug-2026"]
+    assert p.event is None
+    p.list.value = p.found[0].id
+    assert p.event and p.event.source == "Vantor"
+    assert p.filters.layout.display == "none" and p.selected.layout.display == ""
+    p.back.click()
+    assert p.filters.layout.display == "" and p.source.value == "Vantor"
+    assert p.text.value == "Libya"
+    p.clear.click()
+    assert p.source.value == "All" and not p._pins
+
+
+def test_enter_filter_back_and_cached_result(world, tmp_path, monkeypatch):
+    m = ss.Map(folder=tmp_path)
+    p = m.events
+    p.button.click()
+    assert p.newer.layout.display == p.older.layout.display == "none"
+    p.source.value = "Maxar"
+    p.hazard.value = "Flood"
+    p.go.click()
+    assert p.event is None and len(p.found) > 1 and not p._images
+    p.text.value = "Libya "
+    assert p.text.value.endswith(" ") and p.navigation.layout.display == "none"
+    p.text._handle_custom_msg({"event": "submit"}, [])
+    assert p.event.source == "Maxar" and p.about.layout.display != "none"
+    assert p.filters.layout.display == "none" and "Libya" in p.about.value
+    before = p._images["Before"]
+    p.back.click()
+    p.go.click()
+    assert p._images["Before"] is before
+    p.back.click()
+    p.clear.click()
+    monkeypatch.setattr(E, "read", lambda *args: pytest.fail("Repeated a cached read"))
+    p.search("Libya", "Flood", source="Maxar")
+    assert "cache" in p.msg.value and not p.save.disabled
+
+
+def test_preview_stays_display_only_on_network_failure(world, tmp_path, monkeypatch):
+    import asyncio
+    import threading
+
+    m = ss.Map(folder=tmp_path)
+    p = m.events
+    release = threading.Event()
+
+    def unavailable(*args):
+        release.wait(4)
+        raise ValueError("Read timed out")
+
+    monkeypatch.setattr(E, "read", unavailable)
+    monkeypatch.setattr(E, "overview", lambda *args: E.picture(np.full((4, 10, 10), 255, "uint8")))
+
+    async def exercise():
+        p.search("Pakistan", "Flood", source="Maxar")
+        try:
+            for _ in range(120):
+                if "Preview" in p.title.value:
+                    break
+                await asyncio.sleep(.025)
+            assert "Preview" in p.title.value and p.save.disabled
+        finally:
+            release.set()
+        await m.wait()
+        assert "Preview only" in p.msg.value
+        assert len(p._images) == 2 and not p._pixels and p.save.disabled
+        with pytest.raises(ValueError):
+            p.image()
+        with pytest.raises(ValueError):
+            p.download()
+        p.close()
+        assert not p._images and not m._statuses
 
     asyncio.run(exercise())

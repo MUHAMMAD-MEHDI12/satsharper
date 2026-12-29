@@ -1,5 +1,12 @@
 # Changes
 
+## 0.11.0
+
+- Removed the 1 m grid controls, export and verification functions. Existing files stay on disk. The slider compares original 10 m observations with the 2.5 m estimate.
+- Search Maxar and Vantor locally by provider, country, hazard and image dates. Select an event to load imagery and go back to the filtered list without losing the search.
+- Added BSI, MNDWI and IBI to the original reflectance inspector. Weak built-up signals can also indicate bare ground.
+- Train a CPU Random Forest with labelled points and check it with a separate file. Inspect the confusion matrix and export a 10 m class map.
+
 ## 0.10.0
 
 - Added a basemap slider for the verified 1 m grid. Switch the right side between 1 m and 2.5 m and use **Show cells** to see the grid spacing. The 1 m display preserves the original 10 m measurements.

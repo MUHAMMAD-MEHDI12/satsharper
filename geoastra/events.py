@@ -11,6 +11,8 @@ import threading
 import unicodedata
 from concurrent.futures import ThreadPoolExecutor
 from importlib.resources import files
+from urllib.parse import urljoin
+from functools import lru_cache
 
 import numpy as np
 import rasterio
@@ -79,6 +81,7 @@ GDAL = dict(
 MAX_TILES = 40  # image files opened for one side of one view
 
 
+@lru_cache(maxsize=1500)
 def _plain(text):
     text = unicodedata.normalize("NFKD", str(text)).encode("ascii", "ignore").decode().lower()
     return re.sub(r"[^a-z0-9]+", " ", text).strip()
@@ -148,12 +151,26 @@ class Event:
 class Catalog:
     """All events, newest first."""
 
-    def __init__(self):
+    def __init__(self, *, bundled=True):
         self._countries = None
         self.note = ""
         self.events = [
             Event(**{**e, "area": shapely.from_geojson(json.dumps(e["area"]))}) for e in _data("maxar_events.json.gz")
         ]
+        self._archive = {}
+        self._records = {}
+        self._collections = set()
+        if bundled:
+            snapshot = _data("archive.json.gz")
+            self._archive = snapshot["maxar"]
+            for url, collection, rows in snapshot["vantor"]:
+                event = self._vantor(collection, url)
+                self._collections.add(url)
+                self._records[event.id] = dict(zip(event.links, rows))
+                event.links = list(self._records[event.id])
+                event.images = len(event.links)
+                self.events.append(event)
+            self.events.sort(key=lambda e: e.start, reverse=True)
         self._live = False
         self._refresh_lock = threading.Lock()
 
@@ -179,10 +196,11 @@ class Catalog:
     def _where(self, boxes):
         """Countries under the centres of these boxes, the most common first."""
         self.country("")
-        centres = [shapely.Point((b[0] + b[2]) / 2, (b[1] + b[3]) / 2) for b in boxes]
+        b = np.asarray(boxes)
+        xy = (b[:, :2] + b[:, b.shape[1]//2:b.shape[1]//2 + 2]) / 2
         count = {}
         for name, shape in self._countries.items():
-            n = sum(shape.contains(c) for c in centres)
+            n = int(np.count_nonzero(shapely.contains_xy(shape, *xy.T)))
             if n:
                 count[name] = n
         total = sum(count.values())
@@ -200,9 +218,11 @@ class Catalog:
         if self._live:
             return
         try:
-            links = [x["href"] for x in _get(VANTOR)["links"] if x.get("rel") == "child"]
+            links = list(dict.fromkeys(urljoin(VANTOR, x["href"]) for x in _get(VANTOR)["links"]
+                                       if x.get("rel") == "child"))
+            links = [u for u in links if u not in self._collections]
         except (requests.RequestException, ValueError, KeyError):
-            self.note = "The list of 2026 events did not open, so only older events are shown."
+            self.note = "Live updates unavailable. Showing saved events, including older events."
             return
 
         def one(url):
@@ -214,6 +234,7 @@ class Catalog:
         with ThreadPoolExecutor(8) as pool:
             new = list(pool.map(one, links))
         self.note = f"{new.count(None)} new events did not open." if None in new else ""
+        self._collections.update(url for url, e in zip(links, new) if e)
         known = {e.id for e in self.events}
         merged = self.events + [e for e in new if e and e.id not in known]
         self.events = sorted(merged, key=lambda e: e.start, reverse=True)
@@ -235,7 +256,7 @@ class Catalog:
         if not date:
             m = re.search(r"([A-Za-z]{3})[a-z]*-(\d{4})$", id)
             date = f"{m[2]}-{MONTHS.index(m[1].lower()) + 1:02d}" if m and m[1].lower() in MONTHS else str(span[1])[:10]
-        items = [urljoin(url, x["href"]) for x in c["links"] if x.get("rel") == "item"]
+        items = list(dict.fromkeys(urljoin(url, x["href"]) for x in c["links"] if x.get("rel") == "item"))
         return Event(
             id,
             " ".join(words),
@@ -253,10 +274,13 @@ class Catalog:
         )
 
     # ---------------- search ----------------
-    def search(self, text="", hazard=None, *, start=None, end=None):
+    def search(self, text="", hazard=None, *, start=None, end=None, source="All"):
         """Events for a country, a hazard or both: "nepal", "flood", "nepal flood". Newest first.
         Ignore incidental coverage of neighbours when the user names a country."""
         first, last = _limits(start, end)
+        source = (source or "All").strip().title()
+        if source not in ("All", "Maxar", "Vantor"):
+            raise ValueError("Choose All, Maxar or Vantor.")
         if hazard:
             hazard = str(hazard).strip().title()
         words = [w for t in self._spell(text).split() if t not in SKIP for w in ALIASES.get(t, t).split()]
@@ -272,7 +296,7 @@ class Catalog:
 
         return [
             e for e in self.events
-            if (hazard in (None, "All") or e.hazard == hazard)
+            if (source == "All" or e.source == source) and (hazard in (None, "All") or e.hazard == hazard)
             and (not e.first or e.first <= last) and (not e.last or e.last >= first)
             and matches(e) and all(self._has(e, w) for w in words)
         ]
@@ -321,15 +345,28 @@ class Catalog:
         if event._items is not None:
             return event._items
         if event.links is not None:
-            raw = []
+            records = self._records.get(event.id, {})
+            raw = [self._record(records[url]) for url in event.links if url in records]
+            pending = [u for u in event.links if u not in records]
             with ThreadPoolExecutor(16) as pool:
-                for offset in range(0, len(event.links), 32):
+                for offset in range(0, len(pending), 32):
                     checkpoint()
-                    raw.extend(pool.map(self._stac, event.links[offset:offset + 32]))
+                    raw.extend(pool.map(self._stac, pending[offset:offset + 32]))
             out = [r for r in raw if r]
             event.missing = len(raw) - len(out)
             if not out:
                 raise ValueError("The images of this event did not open. Please wait a minute and try again.")
+        elif event.id in self._archive:
+            rows = []
+            for part, offset, count in self._archive[event.id]:
+                checkpoint()
+                rows.extend(_data(f"footprints-{part:02}.json.gz")[offset:offset+count])
+            geometries = shapely.from_geojson([r[2] for r in rows])
+            invalid = ~shapely.is_valid(geometries)
+            geometries[invalid] = shapely.make_valid(geometries[invalid])
+            out = [dict(key=f"{r[0]} {r[1]}", date=r[1], geom=g, url=r[3], gsd=float(r[4] or .5),
+                        cloud=float(r[5] or 0), km2=float(r[6] or 0), cell=r[7])
+                   for r, g in zip(rows, geometries)]
         else:
             if event.id == "pakistan-flooding22":
                 table = _data("pakistan-flooding22.json.gz")
@@ -374,7 +411,13 @@ class Catalog:
         import requests
 
         try:
-            s = _get(url)
+            return Catalog._record(_get(url))
+        except (requests.RequestException, ValueError, KeyError, TypeError):
+            return None
+
+    @staticmethod
+    def _record(s):
+        try:
             p = s["properties"]
             g = shapely.make_valid(shapely.from_geojson(json.dumps(s["geometry"])))
             out = dict(
@@ -391,7 +434,7 @@ class Catalog:
             if phase.startswith(("pre", "post")):
                 out["before"] = phase.startswith("pre")
             return out
-        except (requests.RequestException, ValueError, KeyError, TypeError):
+        except (ValueError, KeyError, TypeError):
             return None
 
     def _query(self, event, shape):
@@ -425,8 +468,10 @@ class Catalog:
             return tuple(event.spot)
         pool = [i for i in self.items(event) if first <= i["date"] <= last]
         if inside is not None:
-            pool = [{**i, "geom": clipped} for i in self._query(event, inside)
-                    if first <= i["date"] <= last and (clipped := inside.intersection(i["geom"])).area > 0]
+            # Most footprints are fully inside. Only intersect actual border cells.
+            pool = [i if inside.covers(i["geom"]) else {**i, "geom": inside.intersection(i["geom"])}
+                    for i in self._query(event, inside) if first <= i["date"] <= last]
+            pool = [i for i in pool if i["geom"].area > 0]
         if not pool:
             raise ValueError(f"No image coverage in {country or 'this area'} for these dates. Try a wider range.")
         pairs = []
@@ -615,17 +660,20 @@ def overview(url, bounds):
     """Fast, display-only first paint from a tiled Maxar TIFF. A missing overview is harmless."""
     import requests
 
-    if not url.startswith("https://maxar-opendata.s3.amazonaws.com/events/"):
+    if not url.startswith(("https://maxar-opendata.s3.amazonaws.com/events/",
+                           "https://vantor-opendata.s3.amazonaws.com/events/")):
         return None
     # In a COG the small pyramid levels come first. Bound both the transfer and memory
     # even if an upstream server ignores Range. Never substitute this for a native read.
-    size = 1536 * 1024
+    # Maxar's compact tile pyramids fit a coarser first look into half a MiB.
+    maxar = url.startswith("https://maxar-opendata.")
+    size, level = (512 * 1024, 3) if maxar else (1536 * 1024, 2)
     with requests.get(url, headers={"Range": f"bytes=0-{size-1}"}, timeout=10, stream=True) as response:
         if response.status_code != 206 or not response.headers.get("Content-Range", "").startswith("bytes 0-"):
             return None
         head = response.raw.read(size)
-    t, w, h, _ = view_grid(bounds, 600, 344)
-    with rasterio.Env(**GDAL), rasterio.io.MemoryFile(head) as data, data.open(overview_level=2) as src:
+    t, w, h, _ = view_grid(bounds, 400, 230)
+    with rasterio.Env(**GDAL), rasterio.io.MemoryFile(head) as data, data.open(overview_level=level) as src:
         rgb, mask = _warp(src, "EPSG:3857", t, w, h)
     if not mask.all():
         return None
@@ -729,23 +777,23 @@ def catalog():
     return _catalog
 
 
-def find_events(text="", hazard=None, *, start=None, end=None, live=True):
+def find_events(text="", hazard=None, *, start=None, end=None, source="All", live=False):
     """List events with image time spans overlapping inclusive start/end dates.
 
     An event can have gaps in its coverage. The map filters individual acquisitions.
-    Set live=False to use the cached list without a network refresh.
+    Local by default. Use live=True to discover additional Vantor collections.
     """
     import pandas as pd
 
     c = catalog()
     date_range(start, end)
-    if live:
+    if live and str(source).lower() != "maxar":
         c.refresh()
     table = pd.DataFrame(
         [
             dict(date=e.date, event=e.title, hazard=e.hazard, countries=", ".join(e.countries), images=e.images,
                  first_image=e.first, last_image=e.last, source=e.source, id=e.id)
-            for e in c.search(text, hazard, start=start, end=end)
+            for e in c.search(text, hazard, start=start, end=end, source=source)
         ],
         columns="date event hazard countries images first_image last_image source id".split(),
     )  # fmt: skip
@@ -756,5 +804,6 @@ def find_events(text="", hazard=None, *, start=None, end=None, live=True):
 
 async def find_events_async(*args, **kwargs):
     """Await a live catalogue query without blocking other notebook widgets."""
+    kwargs.setdefault("live", True)
     from .jobs import background
     return await background(lambda: find_events(*args, **kwargs), timeout=60)

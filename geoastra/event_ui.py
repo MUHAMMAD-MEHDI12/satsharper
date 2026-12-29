@@ -44,15 +44,20 @@ class EventPanel:
         self._searched = False
         self._shown = self._pixels = None
         self._dates, self._auto = {}, False
+        self._source = "All"
+        self._places = {}
+        self._request = None
         self._job = Job(lambda label: host._status("event", label), self._error)
         full = W.Layout(width="100%")
         name = {"description_width": "52px"}
         self.text = W.Text(
-            placeholder="Pakistan, flood, Derna…",
-            continuous_update=False,
+            placeholder="Country, event or place",
+            continuous_update=True,
             layout=W.Layout(flex="1 1 auto", width="auto", min_width="0px"),
         )
         self.go = button("Find", "ss-blue", "", "54px", "Find disaster images")
+        self.source = W.ToggleButtons(options=["All", "Maxar", "Vantor"], value="All",
+                                      style={"button_width": "89px"}, layout=W.Layout(width="100%"))
         self.hazard = W.Dropdown(
             options=["All", *E.HAZARDS], value="All", description="Hazard", style=name, layout=full
         )
@@ -79,23 +84,19 @@ class EventPanel:
         row = lambda *w: W.HBox(w, layout=W.Layout(align_items="center", justify_content="space-between"))
         head = row(W.HTML('<div class="ss-title">Disaster images</div>', layout=W.Layout(flex="1")), self.clear, self.collapse)
         head.add_class("ss-sticky")
+        self.back = button("‹  Search results", "ss-plain", "", "100%", "Return to the filtered event list")
+        self.results = W.HTML()
+        self.filters = W.VBox([self.source, row(self.text, self.go), self.hazard, self.dates,
+                               self.results, self.list], layout=W.Layout(width="100%"))
+        self.selected = W.VBox([self.back, self.about, self.location, self.pick_box],
+                               layout=W.Layout(display="none"))
+        self.navigation = row(self.newer, self.older, self.all)
         self.box = W.VBox(
-            [
-                head,
-                row(self.text, self.go),
-                self.hazard,
-                self.dates,
-                self.list,
-                row(self.newer, self.older, self.all),
-                self.location,
-                self.pick_box,
-                self.msg,
-                self.about,
-                W.HTML('<div class="ss-note">© Maxar / Vantor · CC BY-NC 4.0</div>'),
-            ],
-            layout=W.Layout(width="292px", max_width="76vw", display="none", max_height="535px", overflow="hidden auto"),
+            [head, self.filters, self.selected, self.navigation, self.msg,
+             W.HTML('<div class="ss-note">© Maxar / Vantor · CC BY-NC 4.0</div>')],
+            layout=W.Layout(width="310px", max_width="76vw", display="none", max_height="535px", overflow="hidden auto"),
         )
-        self.box.add_class("geoastra").add_class("ss-popover")
+        self.box.add_class("geoastra").add_class("ss-popover").add_class("ss-events")
 
         # the bar at the bottom of the map
         self.title = W.HTML()
@@ -114,12 +115,15 @@ class EventPanel:
         host.map.add(L.WidgetControl(widget=self.bar, position="bottomleft", transparent_bg=True))
 
         self.go.on_click(self._safe(self._typed))
+        self.text.on_msg(lambda _, msg, buffers: self.go.click() if msg.get("event") == "submit" else None)
+        self.source.observe(self._queue, "value")
+        self.back.on_click(self._safe(self._back))
         self.text.observe(self._queue, "value")
         self.hazard.observe(self._queue, "value")
         for picker in (self.start, self.end):
             picker.observe(self._queue, "value")
         self.collapse.on_click(lambda _: self.host._pane(None))
-        self.clear.on_click(self._safe(lambda: self.search("", go=False)))
+        self.clear.on_click(self._safe(lambda: self.search("", go=False, source="All")))
         self.home.on_click(self._safe(self._recenter))
         self.site.observe(self._safe(self._recenter), "value")
         self.list.observe(self._safe(self._picked), "value")
@@ -173,6 +177,14 @@ class EventPanel:
             self._safe(lambda: self.search("", go=False))()
 
     # ---------------- search ----------------
+    def _back(self):
+        """Reveal filters without discarding an already loaded comparison."""
+        self.filters.layout.display = ""
+        self.selected.layout.display = "none"
+        self._navigation()
+        self.list.value = None
+        self._say("")
+
     def _queue(self, change):
         # Enter, blur, Find and the hazard selection can arrive in the same notebook turn.
         if self._busy:
@@ -180,11 +192,11 @@ class EventPanel:
         if self._pending:
             self._pending.cancel()
         try:
-            self._pending = asyncio.get_running_loop().call_later(0.22, self._safe(self._typed))
+            self._pending = asyncio.get_running_loop().call_later(0.16, self._safe(lambda: self._typed(False)))
         except RuntimeError:
-            self._safe(self._typed)()
+            self._safe(lambda: self._typed(False))()
 
-    def _typed(self):
+    def _typed(self, go=True):
         if self._pending:
             self._pending.cancel()
             self._pending = None
@@ -197,24 +209,30 @@ class EventPanel:
             self._set_list([])
             self.dates.set_title(0, "Check image dates")
             raise
-        self.search(self.text.value, self.hazard.value, start=self.start.value, end=self.end.value)
+        # A broad provider or hazard search should leave the result list in view.
+        text = self.text.value
+        self.search(text, self.hazard.value, go and bool(text.strip()), source=self.source.value,
+                    start=self.start.value, end=self.end.value)
+        if go and not text.strip() and len(self.found) == 1:
+            self.open(self.found[0])
 
     def _update_catalog(self):
         """Show the local archive immediately in a notebook. Merge live results without moving the map."""
-        if self.catalog._live or self._refresh:
+        if self._source == "Maxar" or self.catalog._live or self._refresh:
             return
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:
-            self.catalog.refresh()
+            if not self.catalog._collections:
+                self.catalog.refresh()
             return
 
         async def refresh():
             try:
                 await background(self.catalog.refresh, timeout=60)
-                if not self._searched or self._at or self._pending:
+                if not self._searched or self._at or self._pending or self._source == "Maxar":
                     return
-                hits = self.catalog.search(self.text.value, self.hazard.value, **self._dates)
+                hits = self.catalog.search(self.text.value, self.hazard.value, source=self._source, **self._dates)
                 waiting = not self.found and self._auto
                 if not hits and not self.found:
                     self._say("No free disaster images match these filters. " + self.catalog.note, "#B35900")
@@ -240,19 +258,35 @@ class EventPanel:
                     self._refresh = None
                     self.host._status("catalog", "")
 
-        self.host._status("catalog", "Updating event list…")
+        # Silent refresh. Cached events are immediately searchable.
         self._refresh = loop.create_task(refresh())
 
-    def search(self, text="", hazard="All", go=True, *, start=None, end=None):
+    def search(self, text="", hazard="All", go=True, *, start=None, end=None, source="All"):
         """Find events for a country, a place or a hazard, newest first."""
         if self._pending:
             self._pending.cancel()
             self._pending = None
+        # Avoid rewriting the input (or deleting a trailing space) while typing.
+        query = text
         text, hazard = text.strip(), (hazard or "All").strip().title()
         with self._hold():
             a, b = E.date_range(start, end)
+            provider = (source or "All").strip().title()
+            if provider not in self.source.options:
+                raise ValueError("Choose All, Maxar or Vantor.")
+            request = (text.casefold(), hazard, a, b, provider)
+            if (go and self._request == request and self.found and self.event is self.found[0]
+                    and (self._drawing or self._pixels is not None)):
+                self.host._pane("events")
+                self._detail()
+                return self.found
+            if provider == "Maxar" and self._refresh:
+                self._refresh.cancel()
+                self._refresh = None
+            self._request = request
+            self._source = self.source.value = provider
             self._dates = dict(start=a, end=b)
-            self.text.value, self.hazard.value = text, hazard
+            self.text.value, self.hazard.value = query, hazard
             self.start.value, self.end.value = a, b
             dates = f"{a or 'Any'} → {b or 'Any'}" if a or b else "Image dates · Any time"
             self.dates.set_title(0, dates)
@@ -263,29 +297,48 @@ class EventPanel:
             return self._search(text, hazard, go)
 
     def _search(self, text, hazard, go):
-        self._say("Searching…", "#5F6B7A")
+        if self.event:
+            self._drop_images()
+            if not go:
+                self._restore_sentinel()
+        self._clear_pins()
+        self._back()
         self._searched = True
         self._country, self._at = self.catalog.named(text), None
-        self._update_catalog()
-        found = self.catalog.search(text, hazard, **self._dates)
+        if go or not text:
+            self._update_catalog()
+        found = self.catalog.search(text, hazard, source=self._source, **self._dates)
+        if not go:
+            self._set_list(found)
+            if not found:
+                self._say("No free disaster images match. Try Find for a place or change the filters.", "#B35900")
+            else:
+                self._say("")
+            return found
         if text and not found and not self._country:
             self._drop_images()
             self._clear_pins()
             self._set_list([])
-            eligible = self.catalog.search("", hazard, **self._dates)
+            eligible = self.catalog.search("", hazard, source=self._source, **self._dates)
+
+            cached = self._places.get(text.casefold())
 
             def locate(_):
                 try:
-                    _, la, lo, box = search_place(text, 1)[0]
+                    _, la, lo, box = cached or search_place(text, 1)[0]
                 except (ValueError, IndexError):
-                    return [], None
+                    return [], None, None
                 events = [e for e in self.catalog.near(la, lo, box) if e in eligible]
-                return events, (lo, la) if events else None
+                return events, (lo, la) if events else None, (text, la, lo, box)
 
             def located(result):
                 with self._hold():
-                    events, self._at = result
-                    hits = self.catalog.search(text, hazard, **self._dates)
+                    events, self._at, place = result
+                    if place:
+                        if len(self._places) >= 30:
+                            self._places.pop(next(iter(self._places)))
+                        self._places[text.casefold()] = place
+                    hits = self.catalog.search(text, hazard, source=self._source, **self._dates)
                     if hits:
                         self._at = None
                     return self._results(hits or events, text, hazard, go)
@@ -299,7 +352,7 @@ class EventPanel:
             self._drop_images()
             self._clear_pins()
             message = f"No free disaster images for “{text or hazard}” with this filter."
-            if self._refresh:
+            if self._refresh and self._source != "Maxar":
                 self._auto = go
                 self._say("Checking the live catalogue for these dates…", "#5F6B7A")
                 return []
@@ -307,7 +360,7 @@ class EventPanel:
             raise ValueError(message)
         what = f"for {text}" if text else "in the world"
         self._say(f"<b>{len(found)}</b> event{'s' * (len(found) > 1)} {escape(what)}, newest first. {self.catalog.note}", "#007465")
-        if go and (text or hazard != "All"):
+        if go and (text or hazard != "All" or self._source != "All" or any(self._dates.values())):
             self.open(found[0], self._at)
         else:
             self.overview()
@@ -318,19 +371,43 @@ class EventPanel:
         self.newer.disabled = current <= 0
         self.older.disabled = not self.found or current == len(self.found) - 1
         self.all.disabled = not self.found
+        detail = self.selected.layout.display != "none"
+        self.navigation.layout.display = "" if len(self.found) > 1 else "none"
+        self.newer.layout.display = self.older.layout.display = "" if detail else "none"
+        self.all.description = "Show all" if detail else "Show matches on map"
+        self.all.layout.width = "32%" if detail else "100%"
 
     def _set_list(self, found):
-        self.list.options = [(f"{e.start:%Y-%m} · {e.title}", e.id) for e in found]
+        def label(e):
+            provider = f"{e.source} · " if self._source == "All" else ""
+            return f"{e.start:%Y-%m} · {provider}{e.title}"
+
+        self.results.value = (f'<div class="ss-note"><b>{len(found)} event{"s" if len(found) != 1 else ""}</b>'
+                              ' · Select to open</div>') if found else ""
+        options = tuple((label(e), e.id) for e in found)
+        if self.list.options != options:
+            self.list.options = options
         self.list.value = None
-        self.list.layout.height = f"{min(5, max(1, len(found))) * 20 + 8}px"
+        self.list.layout.height = f"{min(6, max(1, len(found))) * 29 + 8}px"
         self.list.layout.display = "" if found else "none"
         self.found = found
         self._navigation()
 
     def _picked(self):
-        e = next((e for e in self.found if e.id == self.list.value), None)
-        if e and e is not self.event:
-            self.open(e, self._at)
+        selected = self.list.value
+        if self._pending:
+            self._typed(False)
+        e = next((e for e in self.found if e.id == selected), None)
+        if e is not None:
+            if e is self.event and (self._pixels is not None or self._drawing):
+                self._detail()
+            else:
+                self.open(e, self._at)
+
+    def _detail(self):
+        self.filters.layout.display = "none"
+        self.selected.layout.display = ""
+        self._navigation()
 
     def _step(self, n):
         if not self.found:
@@ -345,6 +422,7 @@ class EventPanel:
         self._auto = False
         self._drop_images()
         self._clear_pins()
+        self._back()
         if not self.found:
             return
         self.list.value = None
@@ -389,6 +467,9 @@ class EventPanel:
     def open(self, event, at=None):
         """Open an event (its id also works): the best place, the last image before and the first image after."""
         self._auto = False
+        if self._pending:
+            self._pending.cancel()
+            self._pending = None
         self._drop_images()
         self._clear_pins()
         self.host._job.cancel()
@@ -412,12 +493,12 @@ class EventPanel:
             with self._hold():
                 return self._opened(*result)
 
-        local = getattr(event, "id", event) == "pakistan-flooding22" and not any(dates.values())
-        return self._job.start("Finding image coverage…", prepare, ready, interactive=not local)
+        return self._job.start("Finding image coverage…", prepare, ready)
 
     def _opened(self, event, point):
         lon, lat = point
         self.event = event
+        self._detail()
         self._origin = lon, lat
         sites = E.SITES.get(event.id, {})
         self.site.options = list(sites.items())
@@ -428,7 +509,7 @@ class EventPanel:
         if event in self.found:
             self.list.value = event.id
         about = escape(re.sub(r"\s+", " ", event.about))
-        about = about[:260].rsplit(" ", 1)[0] + "…" if len(about) > 260 else about
+        about = about[:180].rsplit(" ", 1)[0] + "…" if len(about) > 180 else about
         place = self._country or ", ".join(event.countries) or "Sea"
         self.about.value = (
             f'<div class="ss-stat"><b>{escape(event.title)}</b> · {escape(place)}<br>'
@@ -437,7 +518,7 @@ class EventPanel:
                if event.missing else "")
             + ('<div class="ss-note">Flood collection · Water may vary by location and date. RGB imagery only.</div>'
                if event.hazard == "Flood" else "")
-            + (f'<div class="ss-note">{about}</div>' if about else "")
+            + (f'<details class="ss-note"><summary>Event description</summary>{about}</details>' if about else "")
         )
         if self.host.view.value != "Hide" and self.host._now:
             self.host.view.value = "Hide"
@@ -456,7 +537,10 @@ class EventPanel:
         pixels = self.host.map.pixel_bounds
         if len(pixels) == 2:
             # Include a margin for panning, including wide VS Code and full-screen outputs.
-            size = tuple(max(n, int(abs(b - a) * 1.2)) for n, a, b in zip(SIZE, *pixels))
+            # Match the visible notebook area plus a small pan margin.
+            viewport = tuple(abs(b - a) for a, b in zip(*pixels))
+            if min(viewport) >= 200:
+                size = tuple(int(n * 1.18) for n in viewport)
         self.load(self._around(lat, lon, ZOOM, *size), size, new=True)
 
     @staticmethod
@@ -529,7 +613,7 @@ class EventPanel:
         bounds, size = self._view
         self.save.disabled = True
         self.host._reset_readout()
-        self._say("Loading the selected dates…", "#5F6B7A")
+        self._say("Loading imagery…", "#5F6B7A")
         # Preview at screen resolution, bounded by source detail. Downloads use the source grid.
         metres = (bounds[3] - bounds[1]) * 111320 * np.cos(np.radians(bounds[0])) / size[0]
         finest = min(s["gsd"] for s in self.pair if s)
@@ -553,17 +637,22 @@ class EventPanel:
 
         def publish(results):
             self._cache.update(results)
-            values = [self._cache[key] for key in keys]
+            values = [self._cache.pop(key) for key in keys]
+            self._cache.update(zip(keys, values))
             while sum(v[2].nbytes + len(v[0]) for v in self._cache.values()) > 40_000_000 or len(self._cache) > 8:
                 self._cache.pop(next(iter(self._cache)))
             self._pixels = (t, [v[2] for v in values])
             self._display([v[0] for v in values], box, start, min(v[1] for v in values))
 
         if not pending:
-            return publish([])
+            gaps = min(self._cache[k][1] for k in keys) < 0.999
+            publish([])
+            self._say("Loaded from cache" + (" · Gaps in grey" if gaps else ""), "#007465")
+            return
         # A previous date must never be left under a newly chosen label.
         if self._shown != [s["key"] for s in present]:
             self._clear_view()
+        self._pixels = None
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:
@@ -573,21 +662,25 @@ class EventPanel:
                 self._clear_view()
                 raise
 
+        preview_shown = False
+
         async def first_paint():
+            nonlocal preview_shown
             # Skip small previews on fast connections and never use them across a border.
-            if not (preview and self.event.source == "Maxar" and len(pending) == 2
+            if not (preview and len(pending) == len(present)
                     and all(len(s["items"]) == 1 for s in present)
                     and (boundary is None or boundary.covers(self._shape(bounds)))):
                 return
-            await asyncio.sleep(0.75)
+            await asyncio.sleep(0.45)
             try:
                 pictures = await asyncio.gather(*(
                     background(lambda s=s: E.overview(s["items"][0]["url"], bounds), 15) for s in present
                 ))
             except (OSError, ValueError, RasterioError):
                 return
-            if all(pictures) and self._drawing is owner:
+            if all(pictures) and self._drawing is owner and self._pixels is None:
                 self._display(pictures, box, start, 1, provisional=True)
+                preview_shown = True
 
         async def finish():
             quick = loop.create_task(first_paint())
@@ -597,10 +690,14 @@ class EventPanel:
                     publish(results)
             except Exception as exc:
                 if self._drawing is asyncio.current_task():
-                    self._clear_view()
-                    self._error(exc)
+                    if preview_shown:
+                        self._say("Preview only. Full image failed to load. Use Recenter to retry.", "#B35900")
+                    else:
+                        self._clear_view()
+                        self._error(exc)
             finally:
                 quick.cancel()
+                await asyncio.gather(quick, return_exceptions=True)
                 if self._drawing is asyncio.current_task():
                     self._drawing = None
                     self.host._status("draw", "")
@@ -776,10 +873,13 @@ class EventPanel:
             self._timer.cancel()
         self._clear_view()
         self.event, self._view, self.scenes, self.pair = None, None, [], (None, None)
+        self.filters.layout.display = ""
+        self.selected.layout.display = "none"
         self.location.layout.display = self.pick_box.layout.display = "none"
         self.about.value = ""
 
     def cancel(self):
+        self._request = None
         self._auto = self._searched = False
         for handle in (self._refresh, self._pending, self._timer):
             if handle:
@@ -798,6 +898,9 @@ class EventPanel:
         self._navigation()
         self._say("")
         self.list.value = None
+        self._restore_sentinel()
+
+    def _restore_sentinel(self):
         if self.host._now and self.bar.layout.display == "none":
             self.host.compare_box.layout.display = ""
             self.host.compare("Slider" if "Slider" in self.host.view.options else "10 m")

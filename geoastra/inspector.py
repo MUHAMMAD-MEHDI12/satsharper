@@ -1,4 +1,4 @@
-"""Small, local pixel calculations. Class hints are screening rules, not a trained model."""
+"""Original-grid indices, exploratory screening and supervised CPU land-cover analysis."""
 
 from html import escape
 from math import isfinite
@@ -13,7 +13,10 @@ _BANDS = {
     "nir": ("nir", "b08", "b8"),
     "swir": ("swir", "swir1", "swir_1", "b11"),
 }
-_CLASSES = ("Water", "Vegetation", "Built-up", "Other")
+CLASSES = ("Water", "Vegetation", "Built-up", "Bare soil", "Other")
+COLORS = ((34, 125, 183), (40, 141, 88), (202, 75, 63), (215, 167, 90), (131, 130, 149))
+BASE = ("blue", "green", "red", "nir", "NDVI", "NDWI")
+EXTRA = ("swir", "NDBI", "BSI", "MNDWI", "IBI")
 
 
 def _spectral(image, row, col):
@@ -33,18 +36,32 @@ def _spectral(image, row, col):
 
 
 def _ratio(a, b):
-    if a is None or b is None or a < 0 or b < 0 or a + b == 0:
+    if a is None or b is None:
+        return None
+    if np.ndim(a) or np.ndim(b):
+        good = (a >= 0) & (b >= 0) & (a + b > 0)
+        return np.divide(a - b, a + b, out=np.full_like(a + b, np.nan, dtype="float64"), where=good)
+    if a < 0 or b < 0 or a + b == 0:
         return None
     return (a - b) / (a + b)
 
 
 def _indices(spectrum):
-    nir = spectrum.get("nir")
-    return {
-        "NDVI": _ratio(nir, spectrum.get("red")),
-        "NDWI": _ratio(spectrum.get("green"), nir),
-        "NDBI": _ratio(spectrum.get("swir"), nir),
-    }
+    # Xu's direct reflectance form of IBI. 1 + ND equals twice the
+    # first band's share and avoids a signed index in the denominator.
+    b, g, r, n, s = (spectrum.get(k) for k in _BANDS)
+    vi, wi = _ratio(n, r), _ratio(g, n)
+    bi, mw = _ratio(s, n), _ratio(g, s)
+    soil = ibi = None
+    if all(v is not None for v in (s, r, n, b)):
+        if np.ndim(s):
+            good = (s >= 0) & (r >= 0) & (n >= 0) & (b >= 0)
+            soil = np.where(good, _ratio(s + r, n + b), np.nan)
+        elif min(s, r, n, b) >= 0:
+            soil = _ratio(s + r, n + b)
+    if all(v is not None for v in (bi, vi, mw)):
+        ibi = _ratio(1 + bi, 1 + (vi + mw) / 2)
+    return dict(NDVI=vi, NDWI=wi, NDBI=bi, BSI=soil, MNDWI=mw, IBI=ibi)
 
 
 def _cover(indices):
@@ -60,51 +77,146 @@ def _cover(indices):
     return "Uncertain"
 
 
+def _features(spectrum, indices, names):
+    data = {**spectrum, **indices}
+    return [data.get(name) for name in names]
+
+
 def describe(image, row, col):
-    """Describe a single location using explicitly identified reflectance bands."""
+    """Use the trained model only for pixels with every required input."""
     spectrum = _spectral(image, row, col) if row is not None else {}
     indices = _indices(spectrum)
-    cover = _cover(indices)
+    model = image._classifier
+    if model is None:
+        cover = _cover(indices)
+    else:
+        values = _features(spectrum, indices, model["features"])
+        cover = None if None in values else str(model["forest"].predict([values])[0])
     return dict(spectrum=spectrum, indices=indices, land_cover=cover,
+                classifier="Random Forest" if model else "Screening rules",
                 validation=image._validation.get(cover))
 
 
-def validate(image, points, column):
-    """Measure precision by predicted class at independent labelled points on this scene."""
-    import pandas as pd
-
+def _points(image, points, column):
     if image.tags.get("GEOASTRA_RESAMPLING") or "estimat" in image.label.lower():
-        raise ValueError("Validate on the original measurements, before changing the grid.")
+        raise ValueError("Use original measurements for training and validation.")
     if (getattr(points, "crs", None) is None or points.empty or column not in points
             or not (points.geom_type == "Point").all() or points.is_empty.any()):
         raise ValueError("Supply labelled points with a CRS and a land-cover column.")
-    labels = {k.casefold(): k for k in _CLASSES}
+    labels = {k.casefold(): k for k in CLASSES}
+    labels.update({"built up": "Built-up", "builtup": "Built-up", "bare-soil": "Bare soil"})
     truth = [labels.get(str(v).strip().casefold()) for v in points[column]]
     if None in truth:
-        raise ValueError("Use Water, Vegetation, Built-up or Other as reference labels.")
+        raise ValueError("Use Water, Vegetation, Built-up, Bare soil or Other as reference labels.")
     coords = points.geometry.to_crs(image.crs)
     rows, cols = rowcol(image.transform, coords.x.to_numpy(), coords.y.to_numpy())
     if len(set(zip(rows, cols))) != len(rows):
         raise ValueError("Use only one independent reference point per source pixel.")
-    predicted = []
-    for r, c in zip(rows, cols):
-        if not (0 <= r < image.shape[1] and 0 <= c < image.shape[2]):
-            raise ValueError("A reference point falls outside the scene.")
-        cover = _cover(_indices(_spectral(image, r, c)))
-        if cover is None:
+    if ((rows < 0) | (rows >= image.shape[1]) | (cols < 0) | (cols >= image.shape[2])).any():
+        raise ValueError("A reference point falls outside the scene.")
+    return truth, list(zip(rows, cols))
+
+
+def _samples(image, pixels, names):
+    rows = []
+    for row, col in pixels:
+        spectrum = _spectral(image, row, col)
+        values = _features(spectrum, _indices(spectrum), names)
+        if None in values:
+            raise ValueError("A point has missing reflectance or an undefined index. Check cloud masks and bands.")
+        rows.append(values)
+    return np.asarray(rows, dtype="float32")
+
+
+def _groups(image, pixels):
+    # Sentinel-2 B11 is measured on a coarser UTM grid. Keep neighbouring
+    # training and evaluation points that use the same SWIR cell together.
+    if image._swir is not None:
+        t = image.transform
+        return {(int((t.c + (c + .5)*t.a)//20), int((t.f + (r + .5)*t.e)//20)) for r, c in pixels}
+    return set(pixels)
+
+
+def train(image, points, column, seed):
+    """Fit only from explicit reference labels, with a single CPU worker."""
+    from collections import Counter
+    from sklearn.ensemble import RandomForestClassifier
+
+    truth, pixels = _points(image, points, column)
+    counts = Counter(truth)
+    if len(counts) < 2 or min(counts.values()) < 2:
+        raise ValueError("Use at least two classes and two different pixels per class for training.")
+    has_swir = image._swir is not None or any(n.lower() in _BANDS["swir"] for n in image.names)
+    names = BASE + EXTRA if has_swir else BASE
+    x = _samples(image, pixels, names)
+    forest = RandomForestClassifier(n_estimators=80, max_depth=16, class_weight="balanced",
+                                    n_jobs=1, random_state=seed)
+    forest.fit(x, truth)
+    image._classifier = dict(forest=forest, features=names, groups=_groups(image, pixels),
+                             counts=dict(counts), seed=seed)
+    image._validation = {}
+    return dict(samples=len(truth), classes=dict(counts), features=names, seed=seed)
+
+
+def validate(image, points, column):
+    """A confusion matrix with predictions down rows, references across columns."""
+    import pandas as pd
+
+    truth, pixels = _points(image, points, column)
+    model = image._classifier
+    if model:
+        if model["groups"] & _groups(image, pixels):
+            raise ValueError("Validation overlaps training pixels or SWIR cells. Use independent locations.")
+        predicted = model["forest"].predict(_samples(image, pixels, model["features"])).tolist()
+    else:
+        predicted = [_cover(_indices(_spectral(image, r, c))) for r, c in pixels]
+        if None in predicted:
             raise ValueError("Each point needs valid green, red and near-infrared reflectance.")
-        predicted.append(cover)
     table = pd.crosstab(pd.Series(predicted, name="prediction"), pd.Series(truth, name="reference"))
-    table = table.reindex(index=[*_CLASSES[:3], "Uncertain"], columns=_CLASSES, fill_value=0)
+    table = table.reindex(index=[*CLASSES, "Uncertain"], columns=CLASSES, fill_value=0)
     scores = {}
-    for label in _CLASSES[:3]:
+    for label in CLASSES:
         total = int(table.loc[label].sum())
         if total:
             matches = int(table.loc[label, label])
             scores[label] = dict(matches=matches, samples=total, precision=matches / total)
     table["precision"] = [scores.get(k, {}).get("precision", np.nan) for k in table.index]
+    table.attrs.update(accuracy=sum(a == b for a, b in zip(truth, predicted)) / len(truth),
+                       samples=len(truth), uncertain=predicted.count("Uncertain"),
+                       classifier="Random Forest" if model else "Screening rules")
     image._validation = scores
     return table
+
+
+def classify(image):
+    """Predict on the 10 m map in bounded strips. Invalid features stay masked."""
+    from .jobs import checkpoint
+
+    model = image._classifier
+    if model is None:
+        raise ValueError("Train a Random Forest on this scene first.")
+    result = np.full(image.shape[1:], np.nan, dtype="float32")
+    codes = np.array([CLASSES.index(k) + 1 for k in model["forest"].classes_])
+    for i in range(0, len(result), 32):
+        checkpoint()
+        rows = slice(i, i + 32)
+        # Match the point inspector's band aliases and float64 index arithmetic.
+        bands = {n.strip().lower(): a[rows].astype("float64", copy=False)
+                 for n, a in zip(image.names, image._data)}
+        spectrum = {name: next((bands[k] for k in aliases if k in bands), None)
+                    for name, aliases in _BANDS.items()}
+        if image._swir is not None:
+            spectrum["swir"] = image._swir[rows].astype("float64", copy=False)
+        features = np.stack(_features(spectrum, _indices(spectrum), model["features"]), axis=-1)
+        valid = np.isfinite(features).all(axis=-1)
+        if valid.any():
+            scores = model["forest"].predict_proba(features[valid])
+            result[rows][valid] = codes[scores.argmax(axis=1)]
+    out = image.with_data(result, "land_cover", units="class code")
+    out.label = "Random Forest · 10 m"
+    out.tags.update(CLASS_CODES=", ".join(f"{i}={c}" for i, c in enumerate(CLASSES, 1)),
+                    CLASSIFIER="Random Forest", TRAINING_COUNTS=str(model["counts"]), SEED=model["seed"])
+    return out
 
 
 def _plot(spectrum):
@@ -156,13 +268,18 @@ def render(report):
         for name, value in report["indices"].items():
             text = f"{value:.3f}" if value is not None else "—"
             cells.append(f'<span>{name} <b>{text}</b></span>')
-        result.append('<div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;'
+        result.append('<div style="display:grid;grid-template-columns:repeat(3,1fr);gap:3px 7px;'
                       'margin-top:4px;padding:3px 0;border-block:1px solid #b3cfcb">' + "".join(cells) + "</div>")
     result.append(_plot(spectrum))
     cover = report["land_cover"]
     if cover:
         hint = {"Uncertain": "Uncertain or mixed", "Built-up": "Possible built-up · also check bare soil"}
-        result.append(f'<b>Cover estimate</b> · {hint.get(cover, cover)}')
+        label = cover if report["classifier"] == "Random Forest" else hint.get(cover, cover)
+        idx = report["indices"]
+        if (cover == "Uncertain" and (idx["IBI"] or 0) > 0 and (idx["NDBI"] or 0) > 0
+                and idx["NDVI"] < 0.2 and idx["MNDWI"] < 0):
+            label = "Uncertain · built-up or bare soil"
+        result.append(f'<b>{report["classifier"]}</b> · {label}')
         score = report["validation"]
         if score:
             result.append(f'<br>Reference precision {score["precision"]:.0%} '

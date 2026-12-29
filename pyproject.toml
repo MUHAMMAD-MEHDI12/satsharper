@@ -13,7 +13,7 @@ requires-python = ">=3.10"
 authors = [{ name = "Muhammad Mehdi" }]
 keywords = ["sentinel-2", "super-resolution", "remote sensing", "geoai", "gis"]
 dependencies = [
-    "numpy", "rasterio>=1.4", "geopandas>=1.0", "pyogrio", "shapely>=2.0", "pandas",
+    "numpy", "scikit-learn>=1.3", "rasterio>=1.4", "geopandas>=1.0", "pyogrio", "shapely>=2.0", "pandas",
     "ipyleaflet>=0.19", "ipywidgets>=8", "anywidget>=0.9", "matplotlib>=3.8", "pillow>=10", "requests",
     "pyarrow>=12", "defusedxml>=0.7", "fsspec[http]>=2024.6",
 ]

@@ -4,7 +4,6 @@ from base64 import b64encode
 from contextlib import nullcontext
 from html import escape
 from io import BytesIO
-from pathlib import Path
 
 import numpy as np
 import rasterio
@@ -21,6 +20,10 @@ _MEANINGS = {
     "nir": "Near-infrared light, useful for vegetation",
     "b11": "Shortwave infrared light (Sentinel-2)",
     "swir": "Shortwave infrared light",
+    "mndwi": "Modified normalized difference water index",
+    "ibi": "Index-based built-up index",
+    "bsi": "Bare soil index",
+    "land_cover": "Estimated land-cover class",
     "ndbi": "Normalized difference built-up index",
     "ndvi": "Normalized difference vegetation index",
     "ndwi": "Normalized difference water index",
@@ -59,6 +62,7 @@ class Image:
         self.shape = self._data.shape
         self._swir = None
         self._validation = {}
+        self._classifier = None
         if np.isinf(self._data).any():
             self._data = np.where(np.isfinite(self._data), self._data, np.nan)
 
@@ -181,7 +185,11 @@ class Image:
             if good.any():
                 lo, hi = (0, 255) if self.units[i] == "RGB level" else np.percentile(a[good], (2, 98))
                 pixels[:, :, j][good] = np.clip((a[good] - lo) * 255 / (hi - lo), 0, 255) if hi > lo else 128
-        if len(indexes) == 1:
+        if self.names == ("land_cover",) and self.units == ("class code",):
+            colors = np.asarray(inspector.COLORS, dtype="uint8")
+            valid &= (a >= 1) & (a <= len(colors)) & (a == np.floor(a))
+            pixels[valid, :3] = colors[a[valid].astype(int) - 1]
+        elif len(indexes) == 1:
             pixels[:, :, 1:3] = pixels[:, :, :1]
         pixels[:, :, 3] = valid * 255
         buf = BytesIO()
@@ -217,6 +225,11 @@ class Image:
         readout = W.HTML(layout=W.Layout(padding="6px 10px", max_width="min(80vw,400px)",
                                          max_height="245px", overflow="auto"))
         readout.value = f"<b>{escape(layer.name)}</b> · Click the image to inspect its bands."
+        if self.names == ("land_cover",) and self.units == ("class code",):
+            legend = W.HTML(" ".join(
+                f'<span style="color:rgb{color}">■</span> {label}'
+                for label, color in zip(inspector.CLASSES, inspector.COLORS)))
+            m.add(L.WidgetControl(widget=legend, position="topright"))
         m.add(L.WidgetControl(widget=readout, position="bottomleft"))
 
         def inspect(**event):
@@ -228,6 +241,11 @@ class Image:
         return m
 
     def _readout(self, lat, lon):
+        if self.names == ("land_cover",) and self.units == ("class code",):
+            code = self.sample(lat, lon)["land_cover"]
+            if code in range(1, len(inspector.CLASSES) + 1):
+                return f'<b>{inspector.CLASSES[int(code)-1]}</b> · Random Forest · {lat:.6f}, {lon:.6f}'
+            return "No valid pixel here."
         return inspector.render(self.inspect(lat, lon))
 
 
@@ -298,13 +316,6 @@ def show(source=None, *, band=None, side=None):
     if obj is None:
         from . import Map
         return Map()
-    # Reuse the active export's map, its SWIR and bounded preview. A separately
-    # opened file remains a standalone image, without guessed companion bands.
-    if (band is None and side is None and isinstance(obj, (str, Path))
-            and getattr(_active, "grid_1m", None) and not _active.events.event
-            and Path(obj) == Path(_active.grid_1m) and Path(obj).is_file()):
-        _active.compare("Slider", right="1 m")
-        return _active.show()
     if hasattr(obj, "image") and band is None and side is None:
         return obj.show()
     return image(obj, side=side).show(band=band)

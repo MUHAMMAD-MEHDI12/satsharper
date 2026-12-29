@@ -1,6 +1,6 @@
 # GeoAstra
 
-Compare before-and-after disaster imagery and explore Sentinel-2 surface reflectance in Jupyter, VS Code or Colab. Compare the original 10 m pixels with a 2.5 m estimate or a verified 1 m grid. Click a pixel to see its reflectance, spectrum and land-cover indicators.
+Compare before-and-after disaster imagery and explore Sentinel-2 surface reflectance in Jupyter, VS Code or Colab. Compare the original 10 m pixels with a 2.5 m estimate. Click a pixel to see its reflectance, spectrum and land-cover indicators.
 
 [![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/MUHAMMAD-MEHDI12/satsharper/blob/main/GeoAstra.ipynb)
 
@@ -31,65 +31,31 @@ Run the import cell in every new kernel. If you used `import GeoAstra as ga`, ca
 6. Select **Verify** to recheck the saved GeoTIFFs. Open **Reference** to upload a separate, aligned 2.5 m RGB-NIR GeoTIFF for a quantitative comparison.
 7. Select **2.5 m ZIP** for the estimate and reports. Files also remain in `m.files`. **Reset** clears map state and the scene cache while keeping exports on disk.
 
-For a separate 1 m GeoTIFF, select **Export 1 m grid** in Tools after loading the 10 m image. The slider opens automatically. With both outputs available, choose **1 m** or **2.5 m** beside **After** to change the right side.
-
 The default map opens at world extent. To start in Lahore use `GeoAstra.Map(center=(31.505, 74.295), zoom=14)`.
-
-## Keep the 10 m measurements on a 1 m grid
-
-| Option in Tools | Result | What the check tells you |
-| --- | --- | --- |
-| **Create 2.5 m estimate** | Uses CPU interpolation or OpenSR to estimate a 4 × 4 block per original pixel | The grid, mask and block averages agree within tolerance. Independent imagery is needed to assess fine detail. |
-| **Export 1 m grid** | Copies each 10 m value into a 10 × 10 block using nearest neighbour | Each stored sample and mask matches the source. Ground detail remains at 10 m. |
-
-The 1 m option is useful when a GIS workflow needs a finer grid aligned to the original extent. Each group of 100 cells represents **one observation**. Do not count them as 100 independent samples or use the smaller cells to claim new buildings or more precise flood boundaries.
-
-```python
-# After loading an image on m, even if the 2.5 m slider is active
-grid = m.export_1m()
-print(grid)
-print(m.grid_1m_checks)
-m.compare("Slider", right="1 m")
-m
-```
-
-Choose **Show cells** to zoom in. Drag the divider to see a 10 m square on the left and the corresponding 100 smaller squares on the right. Both sides show the same acquisition and the same colours. **Hide cells** removes the outlines. At zoom levels below 20 the outlines disappear to keep the map readable. Choose the bottom **1 m** button to fill the view with that layer. To switch back to the estimate, use `m.compare("Slider", right="2.5 m")` after creating it.
-
-The map copies the calibrated, masked **10 m original**. It always starts from that image, including when you have already made a 2.5 m estimate. Your 2.5 m ZIP and slider remain available. The separate GeoTIFF path is in `m.grid_1m`. Reopen **Tools** for the **Save GeoTIFF** link. With the exporting map active, `GeoAstra.show(m.grid_1m)` returns to its slider. The display reuses the identical original preview at a bounded size. Clicking the right side reads the corresponding cell of the verified file. The button works in the background and supports **Stop**. In a notebook you can also use `m.export_1m(interactive=True)` followed by `await m.wait()`.
-
-To preserve raw file values, including valid zeros, supply the original GeoTIFF directly. This bypasses map calibration and masking.
-
-```python
-import GeoAstra
-
-path = GeoAstra.export_1m("scene_10m.tif")
-report = GeoAstra.verify_1m("scene_10m.tif", path)
-print(report["passed"], report["value_mismatches"], report["mask_mismatches"])
-```
-
-Use a north-up, 10 m raster in a projected CRS with metre units, up to 1,000 × 1,000 source pixels. Choose a fresh output name with `output=` if needed. The exporter reads back the staged file and checks every cell in tiles before saving. It also checks the CRS, extent, transform, band order, data types, units, scales, offsets and NoData. The output tags record both grid spacings and the method.
-
-Large outputs have 100 times as many cells. Read a subset with `GeoAstra.open_image(path, window=rasterio.windows.Window(0, 0, 500, 500))` after importing Rasterio.
 
 ## Disaster images, before and after
 
-Open the **triangle** at the top right. Type `Pakistan`, choose **Flood**, then press Enter or **Find**. The map opens a village in Sindh at 26.507831° N, 67.675129° E. Move the divider across the fields to see the difference between **28 April** and **3 September 2022**. Choose **Sindh · Canal** for a second comparison. **Recenter** returns to the selected site.
+Open the **triangle** at the top right. Choose **Maxar**, type `Pakistan` and choose **Flood**. Select **Pakistan floods** in the list. You can also press **Find** or Enter to open the newest match for your text.
+
+The provider, hazard, text and optional dates filter the local list as you type. Filtering alone does not download imagery or zoom to a different event. Choose **Search results** to go back with your filters intact. For Nepal, try **Vantor** with **Flood** to see the newer collection.
+
+**Pakistan example.** The map opens a village in Sindh at 26.507831° N, 67.675129° E. Move the divider across the fields to see the difference between **28 April** and **3 September 2022**. Choose **Sindh · Canal** for a second comparison. **Recenter** returns to the selected site.
 
 - **Hide panels** at the far right or **H** with the map focused hides the controls while keeping the dates and divider. Repeat to restore them. The **−** buttons collapse the search and comparison panels separately. Use the triangle or **+** to reopen them.
 - Drag the divider or focus it and use **←**, **→**, **Home** and **End**. **Before** and **After** show one date at a time. Selectors show acquisition date, ground sample distance and cloud percentage. Unavailable actions are disabled.
-- **Show all** maps just the matching events. **Older** and **Newer** stay within those results. **Clear** resets country, hazard and dates. **Close** removes disaster layers and restores any Sentinel-2 comparison.
-- The Maxar archive opens first. In a running notebook, newer Vantor entries load in the background. If a small TIFF overview is available, **Preview** appears while the full view loads. **Download** becomes available when loading finishes. It saves independent RGB GeoTIFFs for the current view and a source record. Pixel spacing can differ between dates. Large exports are limited to 6,000 pixels per side.
+- **Show matches on map** adds markers for multiple results. Within a comparison, **Older** and **Newer** stay within the filtered list. **Clear** resets the source, text, hazard and dates. **Close** removes disaster layers and restores any Sentinel-2 comparison.
+- Both catalogues open locally. The notebook checks for additional Vantor events in the background. Place lookup and imagery still need internet. Recent views are cached in memory. If a small TIFF overview is available, **Preview** appears while the full view loads. **Download** becomes available when loading finishes. It saves independent RGB GeoTIFFs for the current view and a source record. Pixel spacing can differ between dates. Large exports are limited to 6,000 pixels per side.
 - On a named country search, incidental coverage of a neighbouring event is excluded. Images and exports are masked to the bundled Natural Earth outline. Its generalized borders are approximate. Zoom in to level 14 or closer to load new areas.
 
 ```python
 import GeoAstra
 
 m = GeoAstra.Map()
-m.events.search("Pakistan", "Flood")
+m.events.search("Pakistan", "Flood", source="Maxar")
 m
 ```
 
-For a table, use `GeoAstra.find_events("Pakistan", "Flood")`. Open a known collection with `m.events.open("pakistan-flooding22")`. Locations passed as `at=(longitude, latitude)` must have coverage.
+For a local table, use `GeoAstra.find_events("Pakistan", "Flood", source="Maxar")`. Use `source="Vantor"` to restrict the search to Vantor, or omit this argument to include both providers. Open a known collection with `m.events.open("pakistan-flooding22")`. Locations passed as `at=(longitude, latitude)` must have coverage.
 
 ### Interpreting the comparison
 
@@ -102,7 +68,7 @@ A disaster label describes a collection. Visibility of floodwater varies with pl
 
 Both dates must cover the map centre. Gaps are grey, and missing coverage clears the old comparison. If the collection covers only one phase, the map identifies it and labels different dates **Earlier** and **Later**. For events with only a month, the first of that month divides the phases.
 
-[Maxar Open Data](https://registry.opendata.aws/maxar-open-data/) and [Vantor Open Data](https://registry.opendata.aws/vantor-open-data/) provide RGB imagery for selected events. Credit the provider and follow [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/). RGB values are unsuitable as a reflectance reference in **Verify**. The bundled Pakistan index contains metadata only, derived from [opengeos/maxar-open-data](https://github.com/opengeos/maxar-open-data). Regenerate it with `python scripts/build_pakistan_index.py`.
+[Maxar Open Data](https://registry.opendata.aws/maxar-open-data/) and [Vantor Open Data](https://registry.opendata.aws/vantor-open-data/) provide RGB imagery for selected events. Credit the provider and follow [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/). RGB values are unsuitable as a reflectance reference in **Verify**. The bundled snapshot indexes 55 Maxar and 12 Vantor events. It contains metadata only, derived from [opengeos/maxar-open-data](https://github.com/opengeos/maxar-open-data) and [Vantor STAC](https://vantor-opendata.s3.amazonaws.com/events/catalog.json). Rebuild the Pakistan index with `python scripts/build_pakistan_index.py` and the other records with `python scripts/build_event_index.py path/to/empty-cache`.
 
 ## Inspect a pixel
 
@@ -113,8 +79,11 @@ Click **Inspect**, then click inside the image. The first row of numbers comes f
 | NDVI | (NIR − red) / (NIR + red) | Greenness |
 | NDWI | (green − NIR) / (green + NIR) | Possible open water |
 | NDBI | (SWIR − NIR) / (SWIR + NIR) | Possible built-up surfaces, with bare-soil confusion |
+| BSI | ((SWIR + red) − (NIR + blue)) / (SWIR + red + NIR + blue) | Bare soil and exposed surfaces |
+| MNDWI | (green − SWIR) / (green + SWIR) | Open water in areas with buildings |
+| IBI | (A − B) / (A + B), where A = 2 × SWIR / (SWIR + NIR) and B = NIR / (NIR + red) + green / (green + SWIR) | Built-up contrast relative to vegetation and water |
 
-Sentinel-2 scenes request B11 (shortwave infrared) separately in the notebook. Its native 20 m observations are aligned to the 10 m grid by nearest neighbour and masked with the scene. The four reconstruction bands and the TIFF outputs are unchanged. If B11 is missing, loading or masked, NDBI is unavailable. The remaining bands still work. Standalone rasters need named bands and reflectance units to show a spectrum. Local four-band files have no SWIR, and RGB disaster imagery has no NIR. The inspector skips missing or negative input reflectances and zero denominators for the corresponding index.
+Sentinel-2 scenes request B11 (shortwave infrared) separately in the notebook. Its native 20 m observations are aligned to the 10 m grid by nearest neighbour and masked with the scene. The four reconstruction bands and the TIFF outputs are unchanged. If B11 is missing, loading or masked, NDBI, BSI, MNDWI and IBI are unavailable. The remaining bands still work. Standalone rasters need named bands and reflectance units to show a spectrum. Local four-band files have no SWIR, and RGB disaster imagery has no NIR. The inspector skips missing or negative input reflectances and zero denominators for the corresponding index.
 
 ```python
 # Use a point within your loaded scene. Here the example is in Lahore.
@@ -125,20 +94,30 @@ print(pixel["indices"], pixel["land_cover"], pixel["validation"])
 swir = m.image("swir").to_numpy("swir")
 ```
 
-**Cover estimates are exploratory.** With valid NDVI and NDWI the rules indicate water for NDWI > 0.15 and NDVI ≤ 0, vegetation for NDVI ≥ 0.35, or possible built-up for NDBI ≥ 0.10, NDVI < 0.20 and NDWI < 0. Other combinations remain uncertain. Bright soil, cloud, shadows and mixed pixels can mislead the rules. A single click cannot establish a building footprint or flooding.
+**Cover estimates are exploratory.** With valid NDVI and NDWI the rules indicate water for NDWI > 0.15 and NDVI ≤ 0, vegetation for NDVI ≥ 0.35, or possible built-up for NDBI ≥ 0.10, NDVI < 0.20 and NDWI < 0. Other combinations remain uncertain. A weak positive NDBI with positive IBI, low NDVI and negative MNDWI can indicate either built-up land or bare soil. Bright soil, cloud, shadows and mixed pixels can mislead the rules. A single click cannot establish a building footprint or flooding.
 
-### Check a class against reference points
+### Train and check land cover on a CPU
 
-Use independent, representative observations from the same area and time. Supply a GeoDataFrame with a CRS and one point per original pixel. The label column accepts `Water`, `Vegetation`, `Built-up` and `Other`. Reserve these points for evaluation, separate from any used to tune thresholds. Avoid spatial clusters and multiple samples from the same 20 m SWIR footprint.
+After loading a 10 m reflectance scene, open **Tools → Land cover · Random Forest**. Wait for B11 to finish loading. Use **Train · points** for one labelled file and **Validate · points** for a separate file from the same area and time. You can also validate the screening rules without training.
+
+- Use a GeoPackage, GeoJSON or GeoParquet file with a CRS and a `class` column. Valid labels are `Water`, `Vegetation`, `Built-up`, `Bare soil` and `Other`.
+- Include at least two classes with at least two distinct original pixels per class for training. This minimum only gets the model running. For meaningful results, include representative examples of all expected surfaces, especially roofs and exposed soil.
+- Use one point per original pixel. Reserve spatially separate sites for evaluation. GeoAstra rejects training and evaluation points that share a source pixel or an aligned 20 m B11 cell. It cannot check whether the reference labels are correct or whether nearby points are independent.
 
 ```python
-import geopandas as gpd
-
-points = gpd.read_file("reference_points.gpkg")
-m.validate_land_cover(points, column="class")
+# File paths and GeoDataFrames both work.
+m.train_land_cover("training.gpkg", column="class", seed=42)
+report = m.validate_land_cover("test_points.geojson", column="class")
+print(report)
+print(f"Accuracy on {report.attrs['samples']} test points = {report.attrs['accuracy']:.1%}")
+cover = m.classify_land_cover()
+cover.to_geotiff("land_cover.tif")
+cover.show()
 ```
 
-The table shows predictions by row and reference labels by column. The inspector reports **class precision** as the number of correct reference matches divided by all samples predicted in that class. It displays the sample count. Precision on this sample does not give a probability for an individual pixel. A class with no validation examples has no score. Switching scenes clears the results.
+The forest uses 80 trees on one CPU worker. Inputs are blue, green, red, NIR, NDVI and NDWI. With B11 the model also uses SWIR, NDBI, BSI, MNDWI and IBI. Classification runs in strips on the 10 m grid and masks cells missing required inputs. The GeoTIFF records the class codes. Changing the scene clears the fitted model and validation results.
+
+The confusion matrix has predictions in rows and reference classes in columns. Overall accuracy counts uncertain predictions as misses. Class precision measures how often predictions of that class agreed with the test labels. It applies to the sample and cannot confirm an individual building. Inspect the latest results with `m.cover_report`.
 
 ## Work with the displayed pixels
 
@@ -152,7 +131,7 @@ GeoAstra.show()             # display the active map in a notebook cell
 ```python
 import numpy as np
 
-img = GeoAstra.image()      # use m.image("original") for large 1 m grids
+img = GeoAstra.image()
 red = img.to_numpy("red")  # one band as a 2D array
 print(np.nanmean(red))
 GeoAstra.bands()            # pandas table with names, units, valid counts and statistics
@@ -200,7 +179,7 @@ m.bands()
 
 The table from `GeoAstra.find_events("Nepal", "Flood", start="2026-02-01", end="2026-09-18")` lists collections whose **image time spans** overlap the range. The event date is separate. A collection can have gaps. The map checks actual acquisition dates and coverage at its centre. Narrowing the range can leave one image or none.
 
-**When a connection is slow**, use **Stop** below the map or `m.cancel()`, then try again. Old results cannot replace a newer selection. A network read already in progress can still finish in the background. **Reset** releases cached image views and keeps saved exports. Notebook button actions run searches, downloads and reconstruction in background jobs. Python scripts can use synchronous `m.find_images(...)` and `m.run()`. In Jupyter pass `interactive=True` to these methods for background operation. For catalogue tables use `await GeoAstra.find_events_async("Nepal", "Flood")` or `GeoAstra.find_events(live=False)` to skip a network refresh. Check `table.attrs["catalog_note"]` for service issues.
+**When a connection is slow**, use **Stop** below the map or `m.cancel()`, then try again. Old results cannot replace a newer selection. A network read already in progress can still finish in the background. **Reset** releases cached image views and keeps saved exports. Notebook button actions run searches, downloads and reconstruction in background jobs. Python scripts can use synchronous `m.find_images(...)` and `m.run()`. In Jupyter pass `interactive=True` to these methods for background operation. Catalogue tables use local metadata by default. To check for new Vantor collections, use `await GeoAstra.find_events_async("Nepal", "Flood")` or `GeoAstra.find_events(live=True)`. Check `table.attrs["catalog_note"]` for service issues.
 
 ## Choose a method
 

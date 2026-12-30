@@ -79,6 +79,8 @@ def _starts(n: int) -> list[int]:
 def _tiled(x: np.ndarray, model: Model, seed: int, progress: Progress | None) -> np.ndarray:
     """Blend float32 predictions a strip at a time, keeping only overlap rows."""
     import torch
+    from .model import _INFERENCE_LOCK
+    from .jobs import checkpoint
 
     b, height, width = x.shape
     h, w = max(height, TILE), max(width, TILE)
@@ -91,7 +93,9 @@ def _tiled(x: np.ndarray, model: Model, seed: int, progress: Progress | None) ->
     acc = np.zeros((b, n, w * SCALE), dtype="float32")
     norm = np.zeros((n, w * SCALE), dtype="float32")
     rows, cols = _starts(h), _starts(w)
-    with torch.random.fork_rng(), torch.no_grad():
+    # Keep a shared model and its seeded RNG isolated across overlapping notebook jobs.
+    with _INFERENCE_LOCK, torch.random.fork_rng(), torch.no_grad():
+        checkpoint()
         torch.manual_seed(seed)
         for i, r in enumerate(rows):
             for j, c in enumerate(cols):

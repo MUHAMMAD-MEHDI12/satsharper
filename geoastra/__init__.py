@@ -32,12 +32,12 @@ def super_resolution(
     source   "open": free images without login. "earthengine": Google Earth Engine, needs project
     project  your Google Cloud project ID, only for Google Earth Engine
     model    your own model, a function (1, 4, 128, 128) -> (1, 4, 512, 512). Overrides method.
-    method   "cpu" (constrained bicubic) or "opensr" (optional AI installation)
+    method   "cpu" (bicubic), "opensr" (AI fast) or "opensr_detail" (AI 100-step DDIM)
     seed     model sampling seed
     folder   the results are saved here
     """
-    if method not in ("cpu", "opensr"):
-        raise ValueError("Choose cpu or opensr.")
+    if method not in ("cpu", "opensr", "opensr_detail"):
+        raise ValueError("Choose cpu, opensr or opensr_detail.")
     from .app import GeoAstra
     from .sources import EarthEngine, OpenData
 
@@ -100,6 +100,7 @@ def sharpen(image, output=None, model=None, *, method="cpu", seed=42, encoding="
             t * Affine.scale(1 / SCALE),
             NAMES,
             {**info, "Encoding": encoding, "NOTE": "Estimated grid. Use native observations for measurements."},
+            source_means=lr,
         )
         if not check(image, stage, encoding=encoding)["passed"]:
             raise ValueError("Output failed alignment, mask or reflectance checks.")

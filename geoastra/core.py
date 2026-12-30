@@ -51,21 +51,23 @@ def make_grid(geom, crs, transform):
 # ---------------- low-resolution image ----------------
 
 
-def validate_grid(crs, t: Affine) -> None:
+def validate_grid(crs, t: Affine, *, local=False) -> None:
     """Check both axes and actual linear units before using metre-based limits."""
     if crs is None:
         raise ValueError("Missing coordinate system. Re-export with a projected CRS.")
     crs = rasterio.crs.CRS.from_user_input(crs)
     if not crs.is_projected or not np.isclose(crs.linear_units_factor[1], 1):
         raise ValueError("Use a projected coordinate system in metres, for example local UTM.")
-    if not np.isfinite(t[:6]).all() or not np.allclose(
-        [t.a, t.b, t.d, t.e], [10, 0, 0, -10], atol=1e-6, rtol=0
-    ):
+    # Some cropped/reprojected GeoTIFFs have sub-millimetre rounding per
+    # pixel. Preserve their actual transform. Remote grid creation stays strict.
+    tol = 0.001 if local else 1e-6
+    if (not np.isfinite(t[:6]).all() or abs(t.b) > 1e-6 or abs(t.d) > 1e-6
+            or abs(t.a - 10) > tol or abs(t.e + 10) > tol):
         raise ValueError("A north-up 10 m × 10 m grid is required. Check the pixel size and rotation.")
 
 
 def _read(src, encoding: str = "auto") -> np.ndarray:
-    validate_grid(src.crs, src.transform)
+    validate_grid(src.crs, src.transform, local=True)
     if src.count != 4 or rasterio.enums.ColorInterp.alpha in src.colorinterp:
         raise ValueError("Select exactly red, green, blue and NIR (B04, B03, B02, B08), without alpha.")
     if max(src.shape) > MAX_KM * 100:
@@ -122,7 +124,37 @@ def clip_to_area(array, geom, crs, t):
     return result
 
 
-def save_tif(path, a, crs, transform, names, tags=None):
+def _encode_blocks(part, low):
+    """Round to uint16 while preserving each band's source sum.
+
+    For a 10 m input on the 1/10000 scale, the 16 saved values sum to exactly
+    16 times the source DN. For other scales choose the nearest feasible sum.
+    Distribute unit increments to the largest fractional remainders first.
+    """
+    b, h, w = low.shape
+    blocks = part.reshape(b, h, SCALE, w, SCALE).transpose(0, 1, 3, 2, 4)
+    values = blocks.reshape(-1, SCALE * SCALE).astype("float64") * 10000
+    valid = low.reshape(-1) > 0
+    values.clip(1, 65535, out=values)
+    values[~valid] = 0
+    base = np.floor(values).astype("int32")
+    target = np.rint(low.astype("float64").reshape(-1) * (10000 * SCALE * SCALE))
+    target[valid] = target[valid].clip(SCALE * SCALE, 65535 * SCALE * SCALE)
+    up = target.astype("int32") - base.sum(axis=1, dtype="int32")
+    if np.any(up < 0) or np.any(up > (base < 65535).sum(axis=1)):
+        raise ValueError("Estimate no longer matches its source blocks.")
+    frac = values - base
+    frac[base == 65535] = -1
+    order = np.argsort(-frac, axis=1, kind="stable")
+    # Each index occurs once per row. Applying the increments by rank avoids
+    # repeated rounding of the same pixel near the quantization limits.
+    ranks = np.arange(SCALE * SCALE)
+    base[np.arange(len(up))[:, None], order] += ranks < up[:, None]
+    tiles = base.astype("uint16").reshape(b, h, w, SCALE, SCALE)
+    return tiles.transpose(0, 1, 3, 2, 4).reshape(part.shape)
+
+
+def save_tif(path, a, crs, transform, names, tags=None, *, source_means=None):
     """Write compressed tiles in strips, with explicit scale and band names."""
     with rasterio.open(
         path,
@@ -140,11 +172,15 @@ def save_tif(path, a, crs, transform, names, tags=None):
         tiled=True,
         num_threads=2,
     ) as f:
-        for r in range(0, a.shape[1], 256):
-            part = a[:, r : r + 256]
+        strip = 128 if source_means is not None else 256
+        for r in range(0, a.shape[1], strip):
+            part = a[:, r : r + strip]
             if not np.isfinite(part).all() or part.min() < -1e-6 or part.max() > 6.55351:
                 raise ValueError("Unrepresentable output. Check reflectance scaling.")
-            dn = np.rint(part * 10000).clip(0, 65535).astype("uint16")
+            if source_means is None:
+                dn = np.rint(part * 10000).clip(0, 65535).astype("uint16")
+            else:
+                dn = _encode_blocks(part, source_means[:, r // SCALE : (r + strip) // SCALE])
             f.write(dn, window=rasterio.windows.Window(0, r, a.shape[2], dn.shape[1]))
         f.scales = (0.0001,) * a.shape[0]
         if list(names) == NAMES:
@@ -237,7 +273,10 @@ def picture(lr, hr, path, title=""):
     from matplotlib.figure import Figure
 
     lo, hi = stretch_of(lr)
-    f = lambda a: np.clip((a[:3].transpose(1, 2, 0) - lo) / max(hi - lo, 1e-6), 0, 1) ** 0.8
+    def f(a):
+        rgb = np.clip((a[:3].transpose(1, 2, 0) - lo) / (hi - lo), 0, 1)
+        rgb[a[0] <= 0] = 0
+        return rgb
     H, W = lr.shape[1:]
     n = min(H, W, max(48, min(H, W) // 3))
     r, c = (H - n) // 2, (W - n) // 2
@@ -272,10 +311,10 @@ def map_overlay(a, crs, transform, stretch, sharp=True, max_px=1536):
     small = max(1.0, max(W, H) / max_px)
     W, H = int(np.ceil(W / small)), int(np.ceil(H / small))
     t = t * Affine.scale(small)
-    lo, hi = stretch
+    lo, hi = (np.broadcast_to(x, (3,)) for x in stretch)
     rgb = np.empty((3, h, w), dtype="uint8")
     for i in range(3):
-        rgb[i] = np.clip((a[i] - lo) / max(hi - lo, 1e-6), 0, 1) ** 0.8 * 254 + 1
+        rgb[i] = np.clip((a[i] - lo[i]) / max(hi[i] - lo[i], 1e-6), 0, 1) * 254 + 1
         rgb[i, a[0] == 0] = 0
     out = np.zeros((4, H, W), "uint8")
     how = Resampling.nearest if not sharp else (Resampling.average if small > 1.5 else Resampling.bilinear)
@@ -299,7 +338,10 @@ def map_overlay(a, crs, transform, stretch, sharp=True, max_px=1536):
         resampling=Resampling.nearest,
     )
     f = io.BytesIO()
-    Image.fromarray(out.transpose(1, 2, 0)).save(f, "WEBP", quality=85, method=2)
+    # Keep a single model patch lossless. Bound the transfer size for large AOIs.
+    Image.fromarray(out.transpose(1, 2, 0)).save(
+        f, "WEBP", lossless=max(H, W) <= 768, quality=94, method=2
+    )
     west, south, east, north = transform_bounds(
         "EPSG:3857", "EPSG:4326", *rasterio.transform.array_bounds(H, W, t)
     )
@@ -309,4 +351,45 @@ def map_overlay(a, crs, transform, stretch, sharp=True, max_px=1536):
 def stretch_of(lr):
     """The colour limits of the original image. Both pictures use the same limits, so they can be compared."""
     ok = (lr > 0).all(axis=0)
-    return float(np.percentile(lr[:3][:, ok], 1)), float(np.percentile(lr[:3][:, ok], 99))
+    samples = lr[:3, ok]
+    lo, hi = np.percentile(samples, (2, 98), axis=1).astype("float32")
+    # Use the band range if the percentile interval collapses. A uniform
+    # channel has no edges to stretch, so retain a bounded linear display.
+    flat = hi - lo < 1e-6
+    lo[flat], hi[flat] = samples.min(axis=1)[flat], samples.max(axis=1)[flat]
+    flat = hi - lo < 1e-6
+    lo[flat], hi[flat] = 0, np.maximum(1, hi[flat])
+    return lo, hi
+
+
+def detail_pair(low, high, lat, lon, stretch, size=42):
+    """Render matched source and estimate windows directly from the GeoTIFFs."""
+    from PIL import Image
+    from rasterio.warp import transform
+    from rasterio.windows import Window
+
+    lo, hi = stretch
+
+    def display(ds, window):
+        pixels = ds.read([1, 2, 3], window=window, masked=True).astype("float32")
+        rgb = pixels.filled(0).transpose(1, 2, 0) * 0.0001
+        rgba = np.empty((*rgb.shape[:2], 4), dtype="uint8")
+        rgba[:, :, :3] = np.clip((rgb - lo) / (hi - lo), 0, 1) * 255
+        rgba[:, :, 3] = (~np.ma.getmaskarray(pixels).any(axis=0)) * 255
+        return rgba
+
+    with rasterio.open(low) as a, rasterio.open(high) as b:
+        x, y = transform("EPSG:4326", a.crs, [lon], [lat])
+        row, col = a.index(x[0], y[0])
+        if not (0 <= row < a.height and 0 <= col < a.width):
+            raise ValueError("Outside the image.")
+        n = min(size, a.width, a.height)
+        top = min(max(0, row - n // 2), a.height - n)
+        left = min(max(0, col - n // 2), a.width - n)
+        original = display(a, Window(left, top, n, n)).repeat(SCALE, 0).repeat(SCALE, 1)
+        estimate = display(b, Window(left * SCALE, top * SCALE, n * SCALE, n * SCALE))
+    divider = np.zeros((n * SCALE, 4, 4), dtype="uint8")
+    pair = np.concatenate([original, divider, estimate], axis=1)
+    f = io.BytesIO()
+    Image.fromarray(pair).save(f, "PNG", compress_level=2)
+    return "data:image/png;base64," + base64.b64encode(f.getvalue()).decode()

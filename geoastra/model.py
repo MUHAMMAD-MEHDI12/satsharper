@@ -4,6 +4,15 @@ from functools import lru_cache
 import hashlib
 from pathlib import Path
 import sys
+from threading import RLock
+
+from .jobs import checkpoint
+
+_INFERENCE_LOCK = RLock()
+AI_MODES = {
+    "opensr": ("dpm_solver++", 3, "DPM-Solver++"),
+    "opensr_detail": ("ddim", 100, "DDIM"),
+}
 
 CHECKPOINT = "opensr-ldsrs2_v1_0_0.ckpt"
 DIGEST = "e2621e3912eb7c14867c3d20c9029607ba941be8e166dc09621860fcac27dc3a"
@@ -51,7 +60,7 @@ def _weights() -> Path:
 
 
 @lru_cache(maxsize=1)
-def load_model(steps: int = 3):
+def _network():
     """Load verified OpenSR weights once on CUDA when available, otherwise CPU."""
     if sys.version_info < (3, 12):
         raise ValueError("OpenSR 1.2.3 requires Python 3.12 or newer. CPU interpolation works here.")
@@ -71,14 +80,39 @@ def load_model(steps: int = 3):
     net.load_pretrained(str(weights))
     net.eval()
 
+    return net, device
+
+
+def load_model(steps: int = 3, *, sampler: str = "dpm_solver++", denoising=None):
+    """Share weights between presets. Select the sampler after loading the checkpoint."""
+    with _INFERENCE_LOCK:
+        checkpoint()
+        net, device = _network()
+
     def predict(x):
-        return net(x, sampler="dpm_solver++", sampling_steps=steps, spectral_correction="back_projection")
+        checkpoint()
+        # OpenSR 1.2.3 calls the diffusion wrapper once per denoising step.
+        # Stop cancelled jobs during a long DDIM tile, including the spread runs.
+        count = 0
+
+        def after_step(_module, _inputs, _output):
+            nonlocal count
+            checkpoint()
+            count += 1
+            if denoising:
+                denoising(count, steps)
+
+        hook = net.model.model.register_forward_hook(after_step)
+        try:
+            return net(x, sampler=sampler, sampling_steps=steps, spectral_correction="back_projection")
+        finally:
+            hook.remove()
 
     predict.device_name = device
     return predict
 
 
-def resolve(method: str, model=None, seed: int = 42):
+def resolve(method: str, model=None, seed: int = 42, *, denoising=None):
     """Resolve the selected method and the exact metadata to save."""
     from ._version import __version__
     import numpy as np
@@ -103,20 +137,22 @@ def resolve(method: str, model=None, seed: int = 42):
         )
     elif method == "cpu":
         meta.update(Method="Bicubic interpolation with constrained block means", Device="CPU")
-    elif method == "opensr":
+    elif method in AI_MODES:
         import importlib.metadata
 
-        model = load_model()
+        sampler, steps, name = AI_MODES[method]
+        model = load_model(steps, sampler=sampler, denoising=denoising)
         meta.update(
             Method="LDSR-S2",
             Checkpoint=CHECKPOINT,
             SHA256=DIGEST,
             Device=model.device_name,
-            Sampler="DPM-Solver++ / 3 steps",
+            Sampler=f"{name} / {steps} steps",
+            Correction="Back-projection and source block means",
             Seed=seed,
             OpenSR=importlib.metadata.version("opensr-model"),
             Torch=importlib.metadata.version("torch"),
         )
     else:
-        raise ValueError("Choose method='cpu' or method='opensr'.")
+        raise ValueError("Choose cpu, opensr or opensr_detail.")
     return model, meta

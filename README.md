@@ -2,16 +2,16 @@
 
 Compare before-and-after disaster imagery and explore Sentinel-2 surface reflectance in Jupyter, VS Code or Colab. Compare the original 10 m pixels with a 2.5 m estimate. Click a pixel to see its reflectance, spectrum and land-cover indicators.
 
-[![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/MUHAMMAD-MEHDI12/satsharper/blob/main/GeoAstra.ipynb)
+[![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/MUHAMMAD-MEHDI12/satsharper/blob/opensr-detail/GeoAstra.ipynb)
 
 **The 2.5 m spacing describes the output grid.** Interpolation and generative AI both estimate detail. Use the 10 m observations for quantitative analysis unless an independent reference supports your specific application.
 
 ## Start on a CPU
 
-Open the notebook above and run the first two code cells. In a local notebook with Python 3.10 or newer, install GeoAstra directly from the main branch. The URL uses the GitHub repository ID and works without Git installed.
+Open the notebook above and run the first two code cells. In a local notebook with Python 3.10 or newer, install this GeoAstra preview from the opensr-detail branch. The URL uses the GitHub repository ID and works without Git installed.
 
 ```python
-%pip install -U "GeoAstra @ https://api.github.com/repositories/1514165302/zipball/main"
+%pip install -U "GeoAstra @ https://api.github.com/repositories/1514165302/zipball/opensr-detail"
 ```
 
 ```python
@@ -183,22 +183,29 @@ The table from `GeoAstra.find_events("Nepal", "Flood", start="2026-02-01", end="
 
 ## Choose a method
 
+[Try the Knoxville example in Colab](https://colab.research.google.com/github/MUHAMMAD-MEHDI12/satsharper/blob/opensr-detail/examples/Knoxville.ipynb) to compare a 128 × 128 Sentinel-2 patch with the AI estimate.
+
 | Method | How it works | Requirements |
 | --- | --- | --- |
 | CPU · Bicubic | Cubic interpolation in strips, followed by a correction to preserve source block means. Near missing data the parent value is replicated. | Default, deterministic, no weights |
-| AI · OpenSR | LDSR-S2, three DPM-Solver++ steps, back projection, overlapping 128 × 128 tiles and weighted blending. Fine texture can be invented. | Python 3.12+, optional AI extra, CUDA when available or slower CPU inference |
+| AI · Fast (3 steps) | OpenSR LDSR-S2 with DPM-Solver++ and back-projection. Useful for a first look. | Python 3.12+, AI extra, CUDA or CPU |
+| AI · Detail (100 steps) | The same weights with DDIM and back-projection. Compare the texture against Fast on the same window. More steps do not establish higher accuracy. | Same AI extra. Start with one 128 × 128 patch. A GPU is recommended. |
 | Custom | Supply a callable via `model=` that maps a float32 Torch tensor of shape (1, 4, 128, 128) to (1, 4, 512, 512). | PyTorch and your own model |
 
 **Upgrading from 0.2** changes the default to constrained bicubic. To use OpenSR, install its dependencies and select the AI method explicitly.
 
 ```python
-%pip install -q "GeoAstra[ai] @ https://api.github.com/repositories/1514165302/zipball/main"
+%pip install -q "GeoAstra[ai] @ https://api.github.com/repositories/1514165302/zipball/opensr-detail"
 ```
 
 ```python
-m = GeoAstra.Map(method="opensr", seed=42)
+m = GeoAstra.Map(method="opensr_detail", seed=42)  # use "opensr" for Fast
 m
 ```
+
+Pass the same method to `GeoAstra.sharpen("scene.tif", method="opensr_detail")` for a local GeoTIFF. Both AI modes blend overlapping tiles. The input geometry, no-data mask and 4 × 4 band means constrain the final output. For source values encoded at 0.0001 increments, each group of 16 output integers sums to exactly 16 times the original integer. The export uses the nearest representable sum for finer input precision. Generated details can still be wrong.
+
+**Compare at full detail.** Select **Inspect**, click inside the estimate and expand **Full detail**. The two windows come straight from the saved rasters. Both previews use the original band's 2nd and 98th percentiles for each RGB channel. This display stretch does not change the exported reflectance. The map layer is bounded for responsiveness. The inspector uses a small native window even for large areas.
 
 The first AI run verifies and caches a 1.13 GB checkpoint. The model is never silently substituted. Different devices or library versions can produce different results. The optional five-run spread layer summarizes stochastic variation across seeds 100 through 104. It cannot detect systematic bias.
 

@@ -1,5 +1,11 @@
 # Changes
 
+## 0.12.0
+
+- Added a 100-step DDIM option and a Knoxville notebook alongside the existing three-step OpenSR and CPU presets. Both AI options reuse one verified checkpoint.
+- Added a lossless detail view to Inspect and a shared, per-band RGB stretch. Small overlays use lossless WebP.
+- Balanced rounding preserves source block sums on the native integer scale. Local files can differ from 10 m by up to 1 mm per pixel. The original affine transform is retained.
+
 ## 0.11.0
 
 - Removed the 1 m grid controls, export and verification functions. Existing files stay on disk. The slider compares original 10 m observations with the 2.5 m estimate.

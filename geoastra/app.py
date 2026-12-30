@@ -15,7 +15,7 @@ from . import core, inspector, raster
 from .jobs import Job
 from ._version import __version__
 from .event_ui import EventPanel
-from .model import resolve
+from .model import AI_MODES, resolve
 from .sources import search_place
 from .swipe import Swipe
 from .vector import ACCEPT, HELP, area_of, for_map, read_vector
@@ -394,7 +394,11 @@ class GeoAstra(W.VBox):
         self.method = W.Dropdown(
             options=[("Custom model", "custom")]
             if self.model is not None
-            else [("CPU · Bicubic", "cpu"), ("AI · OpenSR", "opensr")],
+            else [
+                ("CPU · Bicubic", "cpu"),
+                ("AI · Fast (3 steps)", "opensr"),
+                ("AI · Detail (100 steps)", "opensr_detail"),
+            ],
             value="custom" if self.model is not None else self._initial_method,
             description="Method",
             style=name,
@@ -746,7 +750,9 @@ class GeoAstra(W.VBox):
             + (
                 "Fast interpolation · no AI or GPU required"
                 if cpu
-                else "OpenSR · optional 1.13 GB model, slower on CPU"
+                else "OpenSR DDIM · 100 steps per tile. Start with a 1 km box. GPU recommended. Fine features are estimates."
+                if self.method.value == "opensr_detail"
+                else "OpenSR · 3 steps. The first AI run downloads 1.13 GB."
                 if self.method.value == "opensr"
                 else "Using your supplied model"
             )
@@ -967,7 +973,21 @@ class GeoAstra(W.VBox):
         try:
             if not self.opacity.value:
                 raise ValueError("Increase image opacity to inspect a pixel.")
-            self.readout.value = inspector.render(self.inspect(lat, lon, side))
+            report = inspector.render(self.inspect(lat, lon, side))
+            if self._now and not self.events.event and "sharp" in self.files:
+                try:
+                    pair = core.detail_pair(self.files["original"], self.files["sharp"],
+                                            lat, lon, self._now["look"])
+                    report = (
+                        '<details><summary style="cursor:pointer"><b>Full detail</b> · 10 m and 2.5 m</summary>'
+                        f'<img alt="Original at left and estimate at right" src="{pair}" '
+                        'style="display:block;width:100%;max-width:340px;image-rendering:pixelated">'
+                        '<small>Original at left · estimate at right</small></details>'
+                    ) + report
+                except (OSError, ValueError, core.rasterio.errors.RasterioError):
+                    # A missing file should not prevent reading the original bands.
+                    pass
+            self.readout.value = report
         except (ValueError, OSError, core.rasterio.errors.RasterioError) as exc:
             self.readout.value = escape(str(exc)[:180])
 
@@ -1021,8 +1041,10 @@ class GeoAstra(W.VBox):
             high.visible = what in (HIGH, SLIDER)
         if what == SLIDER and low is not None and high is not None:
             self.swipe.show("ss_low", "ss_high", "Before · 10 m", "After · 2.5 m estimate")
+        mode = self.audit.get("source_and_method", {}).get("Sampler", "")
+        label = {"DDIM / 100 steps": "AI Detail", "DPM-Solver++ / 3 steps": "AI Fast"}.get(mode, "estimate")
         self.view_msg.value = {
-            SLIDER: "<b>Before</b> · 10 m &nbsp; | &nbsp; <b>After</b> · 2.5 m estimate",
+            SLIDER: f"<b>Before</b> · 10 m &nbsp; | &nbsp; <b>After</b> · 2.5 m {label}",
             LOW: "<b>Before</b> · Original 10 m",
             HIGH: "<b>After</b> · Estimated 2.5 m grid",
             HIDE: "The image is hidden.",
@@ -1427,9 +1449,14 @@ class GeoAstra(W.VBox):
     def _process(self, notify, now, area, method, model, seed, output, spread, validate):
         start = time.monotonic()
         lr, crs, t = (now[k] for k in ("lr", "crs", "t"))
-        if method == "opensr":
+        if method in AI_MODES:
             notify(self._say, "Loading the verified OpenSR model…", GREY)
-        predictor, meta = resolve(method, model, seed)
+
+        def denoising(step, steps):
+            if step == 1 or step % 5 == 0:
+                notify(self._say, f"Refining current tile · step {step} of {steps}", GREY)
+
+        predictor, meta = resolve(method, model, seed, denoising=denoising if method == "opensr_detail" else None)
         info = {**now["info"], **meta}
         if spread and predictor is None:
             raise ValueError("Run-to-run spread is only available for a stochastic model.")
@@ -1437,6 +1464,8 @@ class GeoAstra(W.VBox):
         def progress(i, n):
             notify(self._progress, i, n, time.monotonic() - start)
 
+        if method in AI_MODES:
+            notify(self._say, f"{meta['Sampler']} per tile · {meta['Device']}. Preparing first tile…", GREY)
         hr = core.super_resolve(lr, predictor, seed=seed, progress=progress)
         notify(self._say, "Checking the exported pixels…", GREY)
         folder = Path(output)
@@ -1458,6 +1487,7 @@ class GeoAstra(W.VBox):
             t4,
             core.NAMES,
             {**info, "NOTE": "Estimated detail on a 2.5 m grid. Use native data for measurement."},
+            source_means=lr,
         )
         checks = core.check(files["original"], files["sharp"])
         text, good = core.report_text(checks, info)
@@ -1494,7 +1524,8 @@ class GeoAstra(W.VBox):
                 json.dumps({"type": "Feature", "properties": {}, "geometry": area}), encoding="utf-8"
             )
         notify(self._say, "Rendering previews and packaging files…", GREY)
-        core.picture(lr, hr, files["picture"], f"{now['title']}  ·  {meta['Method']}")
+        label = meta.get("Sampler", meta["Method"])
+        core.picture(lr, hr, files["picture"], f"{now['title']}  ·  {label}")
         audit = {
             "source_and_method": info,
             "checks": checks,
@@ -1561,6 +1592,8 @@ class GeoAstra(W.VBox):
         color = GREEN if passed else RED
         shift = c["corner_shift_m"]
         body = f'<div class="ss-stat" style="color:{color};border-color:{color}"><b>{title}</b></div>'
+        method_info = self.audit["source_and_method"]
+        body += self._metric("Reconstruction", method_info.get("Sampler", method_info["Method"]))
         body += self._metric("Exported files", "Unchanged" if c["unchanged"] else "Changed")
         body += self._metric("Grid alignment", "Matched" if c["grid_aligned"] else "Mismatch")
         body += self._metric("Corner shift", f"{shift:.3f} m" if shift is not None else "CRS mismatch")

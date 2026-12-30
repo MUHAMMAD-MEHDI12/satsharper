@@ -9,6 +9,7 @@ from threading import RLock
 from .jobs import checkpoint
 
 _INFERENCE_LOCK = RLock()
+CPU_QUERY_CHUNK = 512
 AI_MODES = {
     "opensr": ("dpm_solver++", 3, "DPM-Solver++"),
     "opensr_detail": ("ddim", 100, "DDIM"),
@@ -40,10 +41,12 @@ def _weights() -> Path:
                 with NamedTemporaryFile(dir=folder, delete=False) as f:
                     tmp = Path(f.name)
                     for chunk in response.iter_content(1024 * 1024):
+                        checkpoint()
                         f.write(chunk)
         digest = hashlib.sha256()
         with (tmp or target).open("rb") as f:
             for block in iter(lambda: f.read(1024 * 1024), b""):
+                checkpoint()
                 digest.update(block)
         if digest.hexdigest() != DIGEST:
             raise ValueError(f"OpenSR weights failed verification. Check {target} or choose CPU interpolation.")
@@ -59,6 +62,15 @@ def _weights() -> Path:
             tmp.unlink(missing_ok=True)
 
 
+def _chunk_cpu_attention(net):
+    """Limit temporary scores while each query still attends to the entire tile."""
+    from opensr_model.autoencoder.utils import AttnBlock
+
+    for layer in net.modules():
+        if isinstance(layer, AttnBlock):
+            layer.query_chunk_size = CPU_QUERY_CHUNK
+
+
 @lru_cache(maxsize=1)
 def _network():
     """Load verified OpenSR weights once on CUDA when available, otherwise CPU."""
@@ -71,13 +83,15 @@ def _network():
         from omegaconf import OmegaConf
     except ImportError as e:
         raise ValueError(
-            f"Install the AI extra from the README ({e.name} missing) or use CPU interpolation."
+            f"Missing {e.name}. Run the GeoAstra notebook setup with USE_AI = True in this kernel, then restart."
         ) from None
     weights = _weights()
     device = "cuda" if torch.cuda.is_available() else "cpu"
     cfg = OmegaConf.load(str(files("opensr_model").joinpath("configs/config_10m.yaml")))
     net = opensr_model.SRLatentDiffusion(cfg, device=device)
     net.load_pretrained(str(weights))
+    if device == "cpu":
+        _chunk_cpu_attention(net)
     net.eval()
 
     return net, device
@@ -153,6 +167,8 @@ def resolve(method: str, model=None, seed: int = 42, *, denoising=None):
             OpenSR=importlib.metadata.version("opensr-model"),
             Torch=importlib.metadata.version("torch"),
         )
+        if model.device_name == "cpu":
+            meta["Autoencoder query chunk"] = CPU_QUERY_CHUNK
     else:
         raise ValueError("Choose cpu, opensr or opensr_detail.")
     return model, meta

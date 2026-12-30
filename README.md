@@ -2,16 +2,44 @@
 
 Compare before-and-after disaster imagery and explore Sentinel-2 surface reflectance in Jupyter, VS Code or Colab. Compare the original 10 m pixels with a 2.5 m estimate. Click a pixel to see its reflectance, spectrum and land-cover indicators.
 
-[![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/MUHAMMAD-MEHDI12/satsharper/blob/opensr-detail/GeoAstra.ipynb)
+[![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/MUHAMMAD-MEHDI12/satsharper/blob/main/GeoAstra.ipynb)
 
 **The 2.5 m spacing describes the output grid.** Interpolation and generative AI both estimate detail. Use the 10 m observations for quantitative analysis unless an independent reference supports your specific application.
 
-## Start on a CPU
+## Run AI in VS Code on Windows
 
-Open the notebook above and run the first two code cells. In a local notebook with Python 3.10 or newer, install this GeoAstra preview from the opensr-detail branch. The URL uses the GitHub repository ID and works without Git installed.
+Use the Python and Jupyter extensions. In a notebook, choose **Select Kernel** and pick a 64-bit Python 3.12 environment. If you need a separate environment, run this once in a Miniconda prompt and select **geoastra312** in VS Code.
+
+```powershell
+conda create -n geoastra312 python=3.12 pip ipykernel -y
+```
+
+In [GeoAstra.ipynb](GeoAstra.ipynb), set `USE_AI = True` in the first code cell and run it. In your own notebook, use this installation cell instead. It upgrades the selected kernel and includes OpenSR.
 
 ```python
-%pip install -U "GeoAstra @ https://api.github.com/repositories/1514165302/zipball/opensr-detail"
+%pip install -U "GeoAstra[ai] @ https://api.github.com/repositories/1514165302/zipball/main"
+```
+
+Restart the kernel after upgrading, then run this cell. The map opens over Lahore. Change `opensr_detail` to `opensr` for a faster first pass.
+
+```python
+import GeoAstra as ga
+
+print("GeoAstra", ga.__version__)
+m = ga.Map(center=(31.505, 74.295), zoom=14, method="opensr_detail", seed=42)
+m
+```
+
+Draw a small box of about 1 km per side, choose a Sentinel-2 scene, then select **Create 2.5 m estimate**. The first AI run downloads 1.13 GB of weights and verifies them before loading. Subsequent runs reuse the file. CPU inference can take several minutes. Use **Inspect → Full detail** to compare the saved pixels. Find exported files in `m.files`. For a local image, open **Tools → Local GeoTIFF** and select a 10 m RGB-NIR file.
+
+If the old version still appears, run `print(ga.__file__)` and `%pip show GeoAstra` in the notebook. An old local project folder can shadow the installed package. Open a notebook outside that folder and restart the selected kernel.
+
+## Start on a CPU
+
+Open the notebook above and run the first two code cells. In a local notebook with Python 3.10 or newer, install GeoAstra from the main branch. The URL uses the GitHub repository ID and works without Git installed.
+
+```python
+%pip install -U "GeoAstra @ https://api.github.com/repositories/1514165302/zipball/main"
 ```
 
 ```python
@@ -183,7 +211,7 @@ The table from `GeoAstra.find_events("Nepal", "Flood", start="2026-02-01", end="
 
 ## Choose a method
 
-[Try the Knoxville example in Colab](https://colab.research.google.com/github/MUHAMMAD-MEHDI12/satsharper/blob/opensr-detail/examples/Knoxville.ipynb) to compare a 128 × 128 Sentinel-2 patch with the AI estimate.
+[Try the Knoxville example in Colab](https://colab.research.google.com/github/MUHAMMAD-MEHDI12/satsharper/blob/main/examples/Knoxville.ipynb) to compare a 128 × 128 Sentinel-2 patch with the AI estimate.
 
 | Method | How it works | Requirements |
 | --- | --- | --- |
@@ -195,7 +223,7 @@ The table from `GeoAstra.find_events("Nepal", "Flood", start="2026-02-01", end="
 **Upgrading from 0.2** changes the default to constrained bicubic. To use OpenSR, install its dependencies and select the AI method explicitly.
 
 ```python
-%pip install -q "GeoAstra[ai] @ https://api.github.com/repositories/1514165302/zipball/opensr-detail"
+%pip install -U "GeoAstra[ai] @ https://api.github.com/repositories/1514165302/zipball/main"
 ```
 
 ```python

@@ -750,7 +750,7 @@ class GeoAstra(W.VBox):
             + (
                 "Fast interpolation · no AI or GPU required"
                 if cpu
-                else "OpenSR DDIM · 100 steps per tile. Start with a 1 km box. GPU recommended. Fine features are estimates."
+                else "OpenSR DDIM · 100 steps per tile. Start with a 1 km box. First run downloads 1.13 GB. Fine features are estimates."
                 if self.method.value == "opensr_detail"
                 else "OpenSR · 3 steps. The first AI run downloads 1.13 GB."
                 if self.method.value == "opensr"
@@ -1450,7 +1450,7 @@ class GeoAstra(W.VBox):
         start = time.monotonic()
         lr, crs, t = (now[k] for k in ("lr", "crs", "t"))
         if method in AI_MODES:
-            notify(self._say, "Loading the verified OpenSR model…", GREY)
+            notify(self._say, "Preparing OpenSR… The first run downloads and verifies 1.13 GB.", GREY)
 
         def denoising(step, steps):
             if step == 1 or step % 5 == 0:

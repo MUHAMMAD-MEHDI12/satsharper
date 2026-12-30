@@ -1,5 +1,11 @@
 # Changes
 
+## 0.12.1
+
+- Limit temporary CPU memory by processing autoencoder attention in groups of 512 queries while retaining the full tile for each group.
+- Added an AI setup option to the main notebook, Windows and VS Code instructions and guidance for selecting a compatible kernel. Both notebooks now install from main.
+- The first model download and verification can be cancelled between chunks. The map explains the one-time download and how to enable AI in the active environment.
+
 ## 0.12.0
 
 - Added a 100-step DDIM option and a Knoxville notebook alongside the existing three-step OpenSR and CPU presets. Both AI options reuse one verified checkpoint.

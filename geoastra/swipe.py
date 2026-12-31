@@ -16,7 +16,7 @@ function render({ model, el }) {
   let focus = null, resize = null, mutations = null, frameId = 0;
   const events = new AbortController();
   const schedule = () => { if (alive && !frameId) frameId = requestAnimationFrame(frame); };
-  const names = ["ss_low", "ss_high", "ev_low", "ev_high"];
+  const names = ["ss_low", "ss_high"];
   const pane = (n) => map.querySelector(".leaflet-" + n + "-pane");
 
   function build() {

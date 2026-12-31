@@ -350,9 +350,11 @@ def test_geoastra_names_and_previous_notebooks():
     assert type(m).__name__ == "GeoAstra"
     assert "GeoAstra" in m.fold.tooltip
     assert Path(m.folder).name == "geoastra_output"
-    c = m.events.catalog
-    [event] = c.search("Pakistan", "Flood")
-    assert len(c.items(event)) == 2549
+    assert not hasattr(m, "events") and not hasattr(ga, "find_events")
+    assert m.fold.description == "Enhance"
+    assert set(m._sections) == {"area", "image", "upload", "more"}
+    assert set(m.map.panes) == {"ss_low", "ss_high"}
+    assert not (Path(ss.__file__).parent / "data" / "archive.json.gz").exists()
 
 
 @pytest.mark.parametrize("name", ["SatSharper", "GeoAstra"])

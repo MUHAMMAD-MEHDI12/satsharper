@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "GeoAstra"
 dynamic = ["version"]
-description = "Explore satellite imagery, compare disaster scenes and reconstruct Sentinel-2 on an interactive map"
+description = "Enhance Sentinel-2 resolution, compare image detail and verify GeoTIFFs in a notebook"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
@@ -24,11 +24,8 @@ earthengine = ["earthengine-api"]
 test = ["pytest"]
 
 [tool.setuptools]
-packages = ["geoastra", "geoastra.data", "satsharper"]
+packages = ["geoastra", "satsharper"]
 py-modules = ["GeoAstra"]
-
-[tool.setuptools.package-data]
-geoastra = ["data/*.json.gz"]
 
 [tool.setuptools.dynamic]
 version = { attr = "geoastra._version.__version__" }

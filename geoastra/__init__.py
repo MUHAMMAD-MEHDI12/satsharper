@@ -1,4 +1,4 @@
-"""GeoAstra explores satellite imagery and compares disaster scenes in notebooks.
+"""GeoAstra enhances Sentinel-2 resolution and checks the estimated grid.
 
 import GeoAstra as ga
 m = ga.Map()
@@ -7,7 +7,6 @@ m
 
 from ._version import __version__
 from .core import check, read_low_res, super_resolve
-from .events import find_events, find_events_async
 from .raster import Image, bands, image, open_image, show, to_numpy, _activate
 from .vector import read_vector
 from .validation import reduced_resolution, validate_reference
@@ -112,8 +111,6 @@ __all__ = [
     "Map",
     "Image", "bands", "image", "open_image", "show", "to_numpy",
     "super_resolution",
-    "find_events",
-    "find_events_async",
     "sharpen",
     "read_vector",
     "super_resolve",

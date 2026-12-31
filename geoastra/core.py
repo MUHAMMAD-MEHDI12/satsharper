@@ -1,6 +1,7 @@
 """The image work: read, sharpen, keep the measured values, save and check. No screen code here."""
 
 import base64, io
+from contextlib import contextmanager, ExitStack
 import numpy as np
 import rasterio
 from rasterio.io import MemoryFile
@@ -98,16 +99,21 @@ def _read(src, encoding: str = "auto") -> np.ndarray:
     return data
 
 
-def read_low_res(data, encoding: str = "auto"):
-    """Read a path or GeoTIFF bytes. Auto uses explicit metadata, then dtype."""
-    from contextlib import ExitStack
-
+@contextmanager
+def local_source(data):
+    """Open a notebook upload or a file path for the duration of the read."""
     with ExitStack() as stack:
         if isinstance(data, bytes):
             mem = stack.enter_context(MemoryFile(data))
             src = stack.enter_context(mem.open())
         else:
             src = stack.enter_context(rasterio.open(data))
+        yield src
+
+
+def read_low_res(data, encoding: str = "auto"):
+    """Read a path or GeoTIFF bytes. Auto uses explicit metadata, then dtype."""
+    with local_source(data) as src:
         return _read(src, encoding), src.crs, src.transform
 
 

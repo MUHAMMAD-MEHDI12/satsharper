@@ -14,7 +14,6 @@ import numpy as np
 from . import core, inspector, raster
 from .jobs import Job
 from ._version import __version__
-from .event_ui import EventPanel
 from .model import AI_MODES, resolve
 from .sources import search_place
 from .swipe import Swipe
@@ -90,6 +89,9 @@ CSS = """<style>
 .geoastra-map .ss-icon:focus-visible {outline:2px solid #097c77;outline-offset:-3px;}
 .geoastra-map .ss-tools {overflow:visible!important;}
 .geoastra-map .ss-tools .ss-actions {margin-right:51px!important}
+.geoastra-map .ss-actions .ss-go {background:#007465!important;color:white!important;font-size:14px;
+  font-weight:600;border:1px solid #095f57;border-radius:7px;box-shadow:0 1px 5px #15293236}
+.geoastra-map .ss-actions .ss-go:hover,.geoastra-map .ss-actions .ss-go.ss-active{background:#10534e!important}
 .geoastra-map .ss-sticky {position:sticky;top:-10px;z-index:1;background:white;gap:4px}
 .geoastra-map .ss-sticky button {padding-inline:2px!important}
 .geoastra-map .ss-sticky button:last-child {font-size:19px!important}
@@ -103,15 +105,11 @@ CSS = """<style>
 .geoastra-map .ss-folded > :not(.ss-mini) {display:none!important}
 .geoastra-map .ss-folded .ss-mini {inset:0;margin:auto!important;height:100%!important;width:100%!important}
 .geoastra-map .ss-popover select {text-overflow:ellipsis}
-.geoastra-map .ss-events .widget-select option {padding:5px 6px;line-height:19px;overflow:hidden;text-overflow:ellipsis;border-radius:4px}
-.geoastra-map .ss-events .widget-select option:hover {background:#e8f6f3;color:#124443}
-.geoastra-map .ss-events .widget-select select {padding:2px;border-radius:6px;}
-.geoastra-map .ss-events .widget-toggle-buttons button {padding-inline:2px}
 .geoastra-map .ss-popover .widget-select > select {height:100%}
 .geoastra-map .ss-popover {max-height:min(535px,calc(100vh - 94px))!important}
 .geoastra-map .leaflet-top:has(.ss-tools) {z-index:1002}
 .geoastra-map .ss-tools, .geoastra-map .leaflet-control:has(.ss-tools) {pointer-events:none}
-.geoastra-map .ss-tools .ss-icon,.geoastra-map .ss-tools .ss-popover {pointer-events:auto}
+.geoastra-map .ss-tools .ss-actions button,.geoastra-map .ss-tools .ss-popover {pointer-events:auto}
 .geoastra-map .ss-popover {padding:10px;max-width:min(78vw,306px);border-radius:9px;}
 .geoastra-map .ss-title {font-size:15px;font-weight:700;color:#102f41;padding:4px 1px 7px;}
 .geoastra-map .ss-metric {display:flex;justify-content:space-between;gap:8px;align-items:baseline;
@@ -138,8 +136,6 @@ CSS = """<style>
 _ICONS = {
     "search": '<circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 5 5"/>',
     "layers": '<path d="M12 3 2 9l10 6 10-6-10-6Zm-10 10 10 6 10-6M2 17l10 6 10-6"/>',
-    "events": '<path d="M12 3 1.8 20.5h20.4L12 3Z"/><path d="M12 10v5M12 17.6v.4"/>',
-    "tools": '<path d="M14 6a6 6 0 0 0-8-3l4 4-3 3-4-4a6 6 0 0 0 8 8l7 7a2 2 0 0 0 3-3l-7-7a6 6 0 0 0 0-5Z"/>',
 }
 
 
@@ -275,8 +271,6 @@ class GeoAstra(W.VBox):
             panes={
                 "ss_low": {"zIndex": 350, "pointerEvents": "none"},
                 "ss_high": {"zIndex": 351, "pointerEvents": "none"},
-                "ev_low": {"zIndex": 352, "pointerEvents": "none"},
-                "ev_high": {"zIndex": 353, "pointerEvents": "none"},
             },
             layout=W.Layout(height="660px", width="100%"),
         )
@@ -309,7 +303,7 @@ class GeoAstra(W.VBox):
         self.up_area.add_class("ss-plain")
         self.lat = W.FloatText(center[0], description="Latitude", style=name, layout=full)
         self.lon = W.FloatText(center[1], description="Longitude", style=name, layout=full)
-        self.km = W.FloatText(3, description="Size (km)", style=name, layout=full)
+        self.km = W.FloatText(1.28, description="Size (km)", style=name, layout=full)
         self.use = _button("Load box", "ss-blue", "crop", "49%")
         self.here = _button("Map centre", "ss-plain", "crosshairs", "49%")
         self.reset = _button("Reset", "ss-plain", "refresh", "32%")
@@ -330,6 +324,8 @@ class GeoAstra(W.VBox):
 
         self.auto = W.Checkbox(True, description="Find scenes after drawing", indent=False, layout=full)
         area = [
+            self.up_area,
+            W.HTML(f"<small title='{HELP}'>GeoPackage · GeoJSON · GeoParquet · ZIP</small>"),
             W.HTML("Draw a rectangle or polygon on the left, or enter a centre and side length."),
             self.lat,
             self.lon,
@@ -377,9 +373,12 @@ class GeoAstra(W.VBox):
             layout=full,
         )
         self.up_img = W.FileUpload(
-            accept=".tif,.tiff", multiple=False, description="Open 10 m GeoTIFF", layout=full
+            accept=".tif,.tiff", multiple=False, description="Open small GeoTIFF", layout=full
         )
         self.up_img.add_class("ss-plain")
+        self.drone_path = W.Text(placeholder="Paste the local .tif path", layout=full)
+        self.drone_button = _button("Preview drone GeoTIFF", "ss-blue", "image")
+        self.local_status = W.HTML(layout=W.Layout(width="100%"))
         self.encoding = W.Dropdown(
             options=[
                 ("Auto · metadata / dtype", "auto"),
@@ -402,7 +401,7 @@ class GeoAstra(W.VBox):
             value="custom" if self.model is not None else self._initial_method,
             description="Method",
             style=name,
-            layout=full,
+            layout=W.Layout(width="100%"),
         )
         self.hint = W.HTML(layout=W.Layout(margin="0px 3px"))
         more = [
@@ -413,11 +412,17 @@ class GeoAstra(W.VBox):
             ),
         ]
         upload = [
-            W.HTML("Use four bands in order<br><b>Red · Green · Blue · NIR</b>"),
+            W.HTML("<b>Drone preview</b><br><small>Paste a file path on the kernel computer. "
+                   "Large RGB orthomosaics stay on disk.</small>"),
+            self.drone_path,
+            self.drone_button,
+            self.local_status,
+            W.HTML("<b>Small uploads · up to 64 MiB</b><br><small>RGB or RGBA opens a preview. For reconstruction "
+                   "use 10 m red, green, blue and NIR in that order.</small>"),
             self.encoding,
             self.up_img,
             W.HTML(
-                "<small>North-up, 10 m grid, up to 1000 × 1000 pixels. Mask clouds before uploading.</small>"
+                "<small>For reconstruction use a north-up grid up to 1000 × 1000 pixels and mask clouds first.</small>"
             ),
         ]
         formats = ".gpkg,.geojson,.json,.parquet,.geoparquet,.pq"
@@ -428,16 +433,12 @@ class GeoAstra(W.VBox):
         self.reset_cover.on_click(lambda _: self.reset_land_cover())
         self.training_file.observe(self._safe(self.training_file, lambda: self._cover_upload(True)), "value")
         self.validation_file.observe(self._safe(self.validation_file, lambda: self._cover_upload(False)), "value")
-        cover = [W.HTML("<small>Use labelled points with a <b>class</b> field. Train on one file and "
-                        "validate on a separate file. GeoPackage, GeoJSON or GeoParquet.</small>"),
-                 self.training_file, self.validation_file, self.cover_result, self.reset_cover]
         self._sections = {}
         body = [
             W.HTML(
                 f'<div class="ss-title">GeoAstra <small style="float:right;color:#54717e">{__version__}</small></div>'
             ),
-            self.up_area,
-            W.HTML(f"<small title='{HELP}'>GeoPackage · GeoJSON · GeoParquet · ZIP</small>"),
+            W.HTML('<div class="ss-stat"><b>Resolution enhancer</b><br>Sentinel-2 · 10 m → 2.5 m estimate</div>'),
             row(self.fit, self.inspect_button, self.reset),
             self.summary,
         ]
@@ -445,7 +446,6 @@ class GeoAstra(W.VBox):
             ("area", "Area of interest", area),
             ("image", "Sentinel-2 scenes", image),
             ("upload", "Local GeoTIFF", upload),
-            ("cover", "Land cover · Random Forest", cover),
             ("more", "Reconstruction checks", more),
         ):
             head, box = (
@@ -467,7 +467,9 @@ class GeoAstra(W.VBox):
         )
         self._body.add_class("geoastra").add_class("ss-popover")
         self._body.layout.max_height = "535px"
-        self.fold = _icon("tools", "GeoAstra tools and boundary upload")
+        self.fold = _button("Enhance", "ss-go", "", "108px", "GeoAstra resolution enhancer")
+        self.fold.layout.height = "42px"
+        self.fold.layout.margin = "0px"
         self.layer_button = _icon("layers", "Layers and opacity")
         self.search_button = _icon("search", "Search for a place or coordinates")
         self.search_form = W.VBox(
@@ -487,23 +489,17 @@ class GeoAstra(W.VBox):
                 self.opacity,
                 self.boundary_toggle,
                 W.HTML(
-                    '<div class="ss-note">Opacity applies to image previews. Close disaster images to restore the basemap.</div>'
+                    '<div class="ss-note">Opacity applies to the image preview and both sides of the comparison.</div>'
                 ),
             ],
             layout=W.Layout(width="292px", display="none"),
         )
         self.layer_box.add_class("geoastra").add_class("ss-popover")
         self.layer_button.layout.margin = "0 9px 0 0"
-        self.events = EventPanel(self, _button, _icon)
-        self.events.button.layout.margin = "0 9px 0 0"
-        self.events.button.on_click(
-            lambda _: self.events.show_panel() if self.events.box.layout.display == "none" else self._pane(None)
-        )
         actions = W.HBox(
-            [self.events.button, self.layer_button, self.fold], layout=W.Layout(overflow="visible", margin="0 0 8px 0")
+            [self.layer_button, self.fold], layout=W.Layout(overflow="visible", margin="0 0 8px 0")
         )
         actions.add_class("ss-actions")
-        self.events.minimize = _collapsible(self.events.bar)
         self.verify_button = _button(
             "Verify", "ss-go", "", "80px", "Check the exported files and compare a reference"
         )
@@ -550,7 +546,7 @@ class GeoAstra(W.VBox):
         )
         self.review_box.add_class("geoastra").add_class("ss-popover")
         self.panel = W.VBox(
-            [actions, self._body, self.layer_box, self.events.box, self.review_box],
+            [actions, self._body, self.layer_box, self.review_box],
             layout=W.Layout(align_items="flex-end", overflow="visible"),
         )
         self.panel.add_class("ss-tools")
@@ -628,6 +624,9 @@ class GeoAstra(W.VBox):
             lambda c: None if self._selecting else self._safe(self.find, self._on_pick)(), "value"
         )
         self.up_img.observe(self._safe(self.go, self._on_own), "value")
+        self.drone_button.on_click(self._safe(
+            self.drone_button, lambda: self.preview_drone(self.drone_path.value, interactive=True)
+        ))
         self.go.on_click(self._safe(self.go, lambda: self.run(interactive=True)))
         self.view.observe(lambda c: c["new"] and self._look(c["new"]), "value")
         self.save.on_click(self._safe(self.save, self.download))
@@ -637,6 +636,8 @@ class GeoAstra(W.VBox):
         self.msg.value = (
             f"<div style='color:{color};line-height:1.45;padding:4px 2px'>{text}</div>" if text else ""
         )
+        local = self._sections["upload"][1].layout.display != "none"
+        self.local_status.value = self.msg.value if color == RED and local else ""
 
     def _status(self, key, label):
         if label:
@@ -658,12 +659,9 @@ class GeoAstra(W.VBox):
         import asyncio
 
         while True:
-            tasks = [self._job.task, self._cover_job.task, self._swir_job.task, self.events._job.task, self.events._refresh, self.events._drawing]
+            tasks = [self._job.task, self._cover_job.task, self._swir_job.task]
             active = [task for task in tasks if task is not None and not task.done()]
             if not active:
-                if self.events._pending and not self.events._pending.cancelled():
-                    await asyncio.sleep(0.05)
-                    continue
                 return
             await asyncio.wait(active)
 
@@ -674,9 +672,7 @@ class GeoAstra(W.VBox):
         if self._swir_job.task:
             self._swir_job.cancel()
             self._swir_failed(None)
-        self.events.cancel()
         self._say("Stopped. Choose an image or try again.", GREY)
-        self.events._say("Stopped. Press Find to try again.", GREY)
 
     def _safe(self, button, work):
         """Run a button's work, and show a mistake as a simple sentence."""
@@ -707,7 +703,7 @@ class GeoAstra(W.VBox):
         for key, pane, button in (
             ("tools", self._body, self.fold),
             ("layers", self.layer_box, self.layer_button),
-            ("events", self.events.box, self.events.button),
+
             ("review", self.review_box, None),
         ):
             _show(pane, key == name)
@@ -760,10 +756,9 @@ class GeoAstra(W.VBox):
         )
 
     def _opacity(self, value):
-        for k in (LOW, HIGH):
+        for k in (LOW, HIGH, "Drone preview"):
             if k in self._layers:
                 self._layers[k].opacity = value
-        self.events.opacity(value)
 
     def _centre(self):
         self.lat.value, self.lon.value = [round(x, 6) for x in self.map.center]
@@ -785,8 +780,6 @@ class GeoAstra(W.VBox):
     def image(self, side=None, *, point=None):
         """Get pixels on the selected grid. On sliders the default is the right side."""
         side = side.lower() if isinstance(side, str) else side
-        if self.events.event or self.events._job.task or self.events._auto:
-            return self.events.image(side, point=point)
         if not self._now or (side is None and self.view.value == HIDE):
             raise ValueError("Load or show an image first.")
         now = self._now
@@ -837,7 +830,7 @@ class GeoAstra(W.VBox):
         """Read one visible sample. For comparisons, analyze the underlying observation."""
         visible = self.image(side, point=(lat, lon))
         report = visible.inspect(lat, lon)
-        if self._now and not self.events.event:
+        if self._now:
             if visible.label == "2.5 m estimate":
                 source = self.image("original", point=(lat, lon)).inspect(lat, lon)
                 for key in ("spectrum", "indices", "land_cover", "classifier", "validation", "auxiliary"):
@@ -874,7 +867,7 @@ class GeoAstra(W.VBox):
         return self._cover_action(points, column, False, None, interactive)
 
     def _cover_action(self, points, column, training, seed, interactive):
-        if not self._now or self.events.event or self.events._job.task or self.events._auto:
+        if not self._now:
             raise ValueError("Load a 10 m reflectance image first.")
         if self._swir_job.task:
             raise ValueError("Wait for SWIR to load before training or validating.")
@@ -937,12 +930,12 @@ class GeoAstra(W.VBox):
         """Return a georeferenced class-code Image for the current 10 m scene."""
         if self._cover_job.task:
             raise ValueError("Wait for training to finish.")
-        if self.events.event or not self._now:
+        if not self._now:
             raise ValueError("Load and train on a Sentinel-2 scene first.")
         return inspector.classify(self.image("original"))
 
     def _refresh_readout(self):
-        if self._last_click and self.inspect_button.value and not self.events.event:
+        if self._last_click and self.inspect_button.value:
             self._inspect(type="click", coordinates=self._last_click)
 
     def _reset_readout(self):
@@ -952,10 +945,10 @@ class GeoAstra(W.VBox):
     def _inspect_state(self, enabled):
         _show(self.readout, enabled)
         self._reset_readout()
-        if (enabled and not self.events.event and self._now and "swir_key" in self._now
+        if (enabled and self._now and "swir_key" in self._now
                 and "swir" not in self._now and not self._swir_job.task):
             self._load_swir(self._now["swir_key"])
-        if enabled and (self._now or self.events.event):
+        if enabled and self._now:
             self._pane(None)
 
     def _inspect(self, **event):
@@ -974,7 +967,7 @@ class GeoAstra(W.VBox):
             if not self.opacity.value:
                 raise ValueError("Increase image opacity to inspect a pixel.")
             report = inspector.render(self.inspect(lat, lon, side))
-            if self._now and not self.events.event and "sharp" in self.files:
+            if self._now and "sharp" in self.files:
                 try:
                     pair = core.detail_pair(self.files["original"], self.files["sharp"],
                                             lat, lon, self._now["look"])
@@ -993,11 +986,9 @@ class GeoAstra(W.VBox):
 
     def clear(self):
         """Reset layers and drawing state without deleting exports."""
-        self.events.close()
         self._clear_images()
         self._cache.clear()
         self._swir_cache.clear()
-        self.events._cache.clear()
         self.draw.clear()
         self._drop("area")
         self._drop("place")
@@ -1080,6 +1071,10 @@ class GeoAstra(W.VBox):
         self._swir_job.cancel()
         self._drop(LOW)
         self._drop(HIGH)
+        self._drop("Drone preview")
+        self.inspect_button.disabled = False
+        for widget in (self.method, self.hint, self.go):
+            _show(widget, True)
         self._now, self.files, self.audit, self._bounds = None, {}, {}, None
         self._reset_readout()
         _show(self.summary, False)
@@ -1089,14 +1084,13 @@ class GeoAstra(W.VBox):
 
     def _show_original(self, lr, crs, t, info, stamp, title, preview=None):
         """Put the real 10 m image on the map, exactly at its place."""
-        self._clear_images()
-        self.events.close()
-        self.open_panel(True)
-        if not self._base_selected:
-            self.basemap.value = "Satellite"
         if preview is None:
             look = core.stretch_of(lr)
             preview = look, core.map_overlay(lr, crs, t, look, False)
+        self._clear_images()
+        self.open_panel(True)
+        if not self._base_selected:
+            self.basemap.value = "Satellite"
         self._now = dict(lr=lr, crs=crs, t=t, info=info, stamp=stamp, title=title, look=preview[0])
         box = self._overlay(LOW, *preview[1])
         self._bounds = (*box[0], *box[1])
@@ -1116,7 +1110,8 @@ class GeoAstra(W.VBox):
             (east - west) / 700, (north - south) / np.cos(np.radians((south + north) / 2)) / 560, 1e-7
         )  # degrees per screen pixel
         self.map.center = (float((south + north) / 2), float((west + east) / 2))
-        self.map.zoom = max(closer, int(np.clip(np.floor(np.log2(360 / 256 / wide)), 3, 17)))
+        limit = 22 if "Drone preview" in self._layers else 17
+        self.map.zoom = max(closer, int(np.clip(np.floor(np.log2(360 / 256 / wide)), 3, limit)))
 
     # ---------------- search ----------------
     def search(self, place, *, interactive=False):
@@ -1275,7 +1270,7 @@ class GeoAstra(W.VBox):
             raise ValueError("Check the date range and choose a quality limit from 0 to 100%.")
         self._say("Checking coverage and cloud masks…", GREY)
         area = self.area
-        self.events.close()
+
         return self._job.start(
             "Searching Sentinel-2…", lambda _: self.source.find(area, str(start), str(end), cloud),
             lambda found: self._found_images(found, start, end, cloud, interactive),
@@ -1304,7 +1299,7 @@ class GeoAstra(W.VBox):
         self._say("Loading the selected 10 m bands…", GREY)
         key = (i["id"], json.dumps(self.area, sort_keys=True))
         area, cached = self.area, self._cache.get(key)
-        self.events.close()
+
 
         def fetch(_):
             if cached is None:
@@ -1384,42 +1379,88 @@ class GeoAstra(W.VBox):
         """Use a local 10 m RGB-NIR GeoTIFF."""
         self._own(os.path.basename(path), path, encoding)
 
-    def _own(self, name, data, encoding=None):
-        self._clear_images()
-        self._say("Reading your image…", GREY)
+    def preview_drone(self, path, *, interactive=False):
+        """Display a local RGB orthomosaic without uploading it or running OpenSR."""
+        path = Path(str(path).strip().strip('"')).expanduser()
+        if not path.is_file():
+            raise ValueError("Paste a GeoTIFF file path on the computer running this notebook.")
+        return self._own(path.name, path, drone=True, interactive=interactive)
+
+    def _own(self, name, data, encoding=None, *, drone=False, interactive=False):
+        from rasterio.enums import ColorInterp
+        from .drone import preview
+
+        auto = encoding is None
         encoding = encoding or self.encoding.value
-        lr, crs, t = core.read_low_res(data, encoding)
-        self._drop("area")
-        self.draw.clear()
-        self.area, self.images, self.pick.options = None, [], []
-        self._own_name = name
-        self._show_original(
-            lr,
-            crs,
-            t,
-            {
-                "Image": name,
-                "Source": "Local GeoTIFF",
-                "Encoding": encoding,
-                "Quality": "Cloud masking is the responsibility of the input provider",
-            },
-            "my_image",
-            name,
-        )
-        self.fit_area()
-        self.open_section(None)
-        self._say("Check the band order and cloud mask before running.", GREEN)
+
+        def prepare(_):
+            with core.local_source(data) as src:
+                rgb = src.count == 3 or ColorInterp.alpha in src.colorinterp
+                if auto and src.count == 4 and not rgb:
+                    # Some RGB orthomosaics do not tag an extra mask band as alpha.
+                    try:
+                        core.validate_grid(src.crs, src.transform, local=True)
+                    except ValueError:
+                        rgb = True
+                if drone or (auto and rgb):
+                    return True, preview(src), src.shape
+                lr = core._read(src, encoding)
+                look = core.stretch_of(lr)
+                overlay = core.map_overlay(lr, src.crs, src.transform, look, False)
+                return False, (look, overlay), (lr, src.crs, src.transform)
+
+        def publish(result):
+            # Only replace the current map after decoding and projecting the new image.
+            is_drone, view, content = result
+            self._drop("area")
+            self.draw.clear()
+            self.area, self.images, self.pick.options = None, [], []
+            self._own_name = name
+            if is_drone:
+                self._clear_images()
+                self.open_panel(True)
+                self.inspect_button.value = False
+                self.inspect_button.disabled = True
+                box = self._overlay("Drone preview", *view)
+                self._bounds = (*box[0], *box[1])
+                self.summary.value = (
+                    f'<div class="ss-stat"><b>{escape(name[:40])}</b><br>'
+                    f'{content[1]} × {content[0]} px · RGB preview only</div>'
+                )
+                _show(self.summary, True)
+                for widget in (self.method, self.hint, self.go):
+                    _show(widget, False)
+                self._say("Display only. OpenSR requires 10 m Sentinel-2 RGB and NIR.", GREEN)
+            else:
+                info = {"Image": name, "Source": "Local GeoTIFF", "Encoding": encoding,
+                        "Quality": "Cloud masking is the responsibility of the input provider"}
+                self._show_original(*content, info, "my_image", name, preview=view)
+                self._say("Check the band order and cloud mask before running.", GREEN)
+            self.fit_area()
+            self.open_section(None)
+
+        self.local_status.value = ""
+        return self._job.start("Reading local image…", prepare, publish,
+                               timeout=300, interactive=interactive)
 
     def _on_own(self):
-        for name, data in _uploaded(self.up_img).items():
-            self._own(name, data)
+        if not self.up_img.value:
+            return
+        try:
+            if self.up_img.value[0]["size"] > 64 * 1024**2:
+                raise ValueError("For a large drone GeoTIFF, paste its file path in Drone preview.")
+            for name, data in _uploaded(self.up_img).items():
+                self._own(name, data, interactive=True)
+        finally:
+            self.up_img.value = ()
 
     # ---------------- run ----------------
     def run(self, uncertainty=None, *, validate=None, interactive=False):
         """Create a checked estimate and return its file paths."""
+        if "Drone preview" in self._layers:
+            raise ValueError("Drone imagery is display only. Load 10 m RGB-NIR data for OpenSR.")
         if not self._now:
             raise ValueError("First draw a box or load a local GeoTIFF.")
-        self.events.close()
         self._job.cancel()
         self.go.disabled = True
         self._drop(HIGH)

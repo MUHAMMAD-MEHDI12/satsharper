@@ -1,6 +1,6 @@
 # GeoAstra
 
-Compare before-and-after disaster imagery and explore Sentinel-2 surface reflectance in Jupyter, VS Code or Colab. Compare the original 10 m pixels with a 2.5 m estimate. Click a pixel to see its reflectance, spectrum and land-cover indicators.
+GeoAstra estimates a 2.5 m grid from four 10 m Sentinel-2 bands in VS Code, Jupyter or Colab. Compare the grids on the same map, check the saved GeoTIFFs and preview georeferenced RGB drone mosaics.
 
 [![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/MUHAMMAD-MEHDI12/satsharper/blob/main/GeoAstra.ipynb)
 
@@ -20,17 +20,17 @@ In [GeoAstra.ipynb](GeoAstra.ipynb), set `USE_AI = True` in the first code cell 
 %pip install -U "GeoAstra[ai] @ https://api.github.com/repositories/1514165302/zipball/main"
 ```
 
-Restart the kernel after upgrading, then run this cell. The map opens over Lahore. Change `opensr_detail` to `opensr` for a faster first pass.
+Restart the kernel after upgrading, then run this cell. The map opens over Lahore. Use `opensr` for a fast first pass or `opensr_detail` for 100 DDIM steps.
 
 ```python
 import GeoAstra as ga
 
 print("GeoAstra", ga.__version__)
-m = ga.Map(center=(31.505, 74.295), zoom=14, method="opensr_detail", seed=42)
+m = ga.Map(center=(31.505, 74.295), zoom=14, method="opensr", seed=42)
 m
 ```
 
-Draw a small box of about 1 km per side, choose a Sentinel-2 scene, then select **Create 2.5 m estimate**. The first AI run downloads 1.13 GB of weights and verifies them before loading. Subsequent runs reuse the file. CPU inference can take several minutes. Use **Inspect → Full detail** to compare the saved pixels. Find exported files in `m.files`. For a local image, open **Tools → Local GeoTIFF** and select a 10 m RGB-NIR file.
+Draw a small box of about 1 km per side, choose a Sentinel-2 scene, then select **Create 2.5 m estimate**. The first AI run downloads 1.13 GB of weights and verifies them before loading. Subsequent runs reuse the file. CPU inference can take several minutes. Use **Inspect → Full detail** to compare the saved pixels. Find exported files in `m.files`. For a local image, open **Enhance → Local GeoTIFF** and select a 10 m RGB-NIR file.
 
 If the old version still appears, run `print(ga.__file__)` and `%pip show GeoAstra` in the notebook. An old local project folder can shadow the installed package. Open a notebook outside that folder and restart the selected kernel.
 
@@ -49,10 +49,10 @@ m = GeoAstra.Map()
 m
 ```
 
-Run the import cell in every new kernel. If you used `import GeoAstra as ga`, call `ga.find_events()` or run `import GeoAstra` to use the full name. The lowercase import `import geoastra as ga` also works. Older notebooks can keep `import satsharper as ss`. New runs save to `geoastra_output/` by default. Pass `folder=` to choose another directory. The CPU installation requires neither PyTorch nor a model download. Restart an existing kernel after upgrading.
+Run the import cell in every new kernel. The lowercase import `import geoastra as ga` also works. Older notebooks can keep `import satsharper as ss`. New runs save to `geoastra_output/` by default. Pass `folder=` to choose another directory. The CPU installation requires neither PyTorch nor a model download. Restart an existing kernel after upgrading.
 
 1. Use **Search** at the top left to find a place or coordinates. Zoom in and draw a rectangle or polygon. A pin sets the centre for a box.
-2. Open **Tools** with the wrench at the top right. Select **Upload boundary** for a GeoPackage, GeoJSON or GeoParquet file. To process an image you already have, choose **Local GeoTIFF**.
+2. Open **Enhance → Area of interest**. Select **Upload boundary** for a GeoPackage, GeoJSON or GeoParquet file. To process an image you already have, choose **Local GeoTIFF**.
 3. Use **Sentinel-2 scenes** to set inclusive UTC dates and a quality limit. To set dates before drawing, turn off automatic search under **Area of interest**.
 4. Click the stacked **Layers** icon for basemaps, boundary visibility and opacity. **Inspect** reads the visible side at a clicked point. Read the label to distinguish measured reflectance from the estimate.
 5. Select **Create 2.5 m estimate**. The slider labels follow the divider. **Before** shows the original 10 m pixels on the left. **After** shows the estimated grid on the right.
@@ -61,42 +61,17 @@ Run the import cell in every new kernel. If you used `import GeoAstra as ga`, ca
 
 The default map opens at world extent. To start in Lahore use `GeoAstra.Map(center=(31.505, 74.295), zoom=14)`.
 
-## Disaster images, before and after
+## Drone orthomosaics
 
-Open the **triangle** at the top right. Choose **Maxar**, type `Pakistan` and choose **Flood**. Select **Pakistan floods** in the list. You can also press **Find** or Enter to open the newest match for your text.
-
-The provider, hazard, text and optional dates filter the local list as you type. Filtering alone does not download imagery or zoom to a different event. Choose **Search results** to go back with your filters intact. For Nepal, try **Vantor** with **Flood** to see the newer collection.
-
-**Pakistan example.** The map opens a village in Sindh at 26.507831° N, 67.675129° E. Move the divider across the fields to see the difference between **28 April** and **3 September 2022**. Choose **Sindh · Canal** for a second comparison. **Recenter** returns to the selected site.
-
-- **Hide panels** at the far right or **H** with the map focused hides the controls while keeping the dates and divider. Repeat to restore them. The **−** buttons collapse the search and comparison panels separately. Use the triangle or **+** to reopen them.
-- Drag the divider or focus it and use **←**, **→**, **Home** and **End**. **Before** and **After** show one date at a time. Selectors show acquisition date, ground sample distance and cloud percentage. Unavailable actions are disabled.
-- **Show matches on map** adds markers for multiple results. Within a comparison, **Older** and **Newer** stay within the filtered list. **Clear** resets the source, text, hazard and dates. **Close** removes disaster layers and restores any Sentinel-2 comparison.
-- Both catalogues open locally. The notebook checks for additional Vantor events in the background. Place lookup and imagery still need internet. Recent views are cached in memory. If a small TIFF overview is available, **Preview** appears while the full view loads. **Download** becomes available when loading finishes. It saves independent RGB GeoTIFFs for the current view and a source record. Pixel spacing can differ between dates. Large exports are limited to 6,000 pixels per side.
-- On a named country search, incidental coverage of a neighbouring event is excluded. Images and exports are masked to the bundled Natural Earth outline. Its generalized borders are approximate. Zoom in to level 14 or closer to load new areas.
+In **Enhance → Local GeoTIFF**, paste the path to a georeferenced RGB or RGBA orthomosaic and click **Preview drone GeoTIFF**. On a local Windows kernel, **Copy as path** in File Explorer works, including the quotation marks. A remote kernel needs a path on its own machine. For large rasters always use the path field. The file picker sends the entire file to the kernel before Python can check its size.
 
 ```python
-import GeoAstra
-
-m = GeoAstra.Map()
-m.events.search("Pakistan", "Flood", source="Maxar")
-m
+m.preview_drone(r"D:\Survey\orthomosaic.tif")
 ```
 
-For a local table, use `GeoAstra.find_events("Pakistan", "Flood", source="Maxar")`. Use `source="Vantor"` to restrict the search to Vantor, or omit this argument to include both providers. Open a known collection with `m.events.open("pakistan-flooding22")`. Locations passed as `at=(longitude, latitude)` must have coverage.
+The map reads a preview up to 1536 pixels on the long side, respects transparency and stretches high-bit-depth colours for display. It uses labelled RGB bands or assumes RGB order for unlabelled bands. It leaves the file unchanged. The small-file picker also recognises RGB and RGBA GeoTIFFs. Use the path field for a four-band drone mosaic with an unlabelled fourth band. An ordinary camera photo needs georeferencing and orthorectification first.
 
-### Interpreting the comparison
-
-A disaster label describes a collection. Visibility of floodwater varies with place and acquisition time. The two Sindh views were selected by visually comparing the RGB scenes. They are examples, not a validated flood extent. [UNOSAT's regional assessment](https://unosat.org/products/3352) provides independent context for early September 2022.
-
-| View | Before · 2022-04-28 | After · 2022-09-03 |
-| --- | --- | --- |
-| Sindh · Village | 1040010076369100 | 10300100D9410100 |
-| Sindh · Canal | 1040010076369100 | 10300100D9316B00 |
-
-Both dates must cover the map centre. Gaps are grey, and missing coverage clears the old comparison. If the collection covers only one phase, the map identifies it and labels different dates **Earlier** and **Later**. For events with only a month, the first of that month divides the phases.
-
-[Maxar Open Data](https://registry.opendata.aws/maxar-open-data/) and [Vantor Open Data](https://registry.opendata.aws/vantor-open-data/) provide RGB imagery for selected events. Credit the provider and follow [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/). RGB values are unsuitable as a reflectance reference in **Verify**. The bundled snapshot indexes 55 Maxar and 12 Vantor events. It contains metadata only, derived from [opengeos/maxar-open-data](https://github.com/opengeos/maxar-open-data) and [Vantor STAC](https://vantor-opendata.s3.amazonaws.com/events/catalog.json). Rebuild the Pakistan index with `python scripts/build_pakistan_index.py` and the other records with `python scripts/build_event_index.py path/to/empty-cache`.
+A successful preview replaces the active analysis. Saved exports stay on disk. OpenSR still requires 10 m RGB and NIR input. Load a suitable image to return to reconstruction.
 
 ## Inspect a pixel
 
@@ -111,7 +86,7 @@ Click **Inspect**, then click inside the image. The first row of numbers comes f
 | MNDWI | (green − SWIR) / (green + SWIR) | Open water in areas with buildings |
 | IBI | (A − B) / (A + B), where A = 2 × SWIR / (SWIR + NIR) and B = NIR / (NIR + red) + green / (green + SWIR) | Built-up contrast relative to vegetation and water |
 
-Sentinel-2 scenes request B11 (shortwave infrared) separately in the notebook. Its native 20 m observations are aligned to the 10 m grid by nearest neighbour and masked with the scene. The four reconstruction bands and the TIFF outputs are unchanged. If B11 is missing, loading or masked, NDBI, BSI, MNDWI and IBI are unavailable. The remaining bands still work. Standalone rasters need named bands and reflectance units to show a spectrum. Local four-band files have no SWIR, and RGB disaster imagery has no NIR. The inspector skips missing or negative input reflectances and zero denominators for the corresponding index.
+Sentinel-2 scenes request B11 (shortwave infrared) separately in the notebook. Its native 20 m observations are aligned to the 10 m grid by nearest neighbour and masked with the scene. The four reconstruction bands and the TIFF outputs are unchanged. If B11 is missing, loading or masked, NDBI, BSI, MNDWI and IBI are unavailable. The remaining bands still work. Standalone rasters need named bands and reflectance units to show a spectrum. Local four-band files have no SWIR. The inspector skips missing or negative input reflectances and zero denominators for the corresponding index.
 
 ```python
 # Use a point within your loaded scene. Here the example is in Lahore.
@@ -123,29 +98,6 @@ swir = m.image("swir").to_numpy("swir")
 ```
 
 **Cover estimates are exploratory.** With valid NDVI and NDWI the rules indicate water for NDWI > 0.15 and NDVI ≤ 0, vegetation for NDVI ≥ 0.35, or possible built-up for NDBI ≥ 0.10, NDVI < 0.20 and NDWI < 0. Other combinations remain uncertain. A weak positive NDBI with positive IBI, low NDVI and negative MNDWI can indicate either built-up land or bare soil. Bright soil, cloud, shadows and mixed pixels can mislead the rules. A single click cannot establish a building footprint or flooding.
-
-### Train and check land cover on a CPU
-
-After loading a 10 m reflectance scene, open **Tools → Land cover · Random Forest**. Wait for B11 to finish loading. Use **Train · points** for one labelled file and **Validate · points** for a separate file from the same area and time. You can also validate the screening rules without training.
-
-- Use a GeoPackage, GeoJSON or GeoParquet file with a CRS and a `class` column. Valid labels are `Water`, `Vegetation`, `Built-up`, `Bare soil` and `Other`.
-- Include at least two classes with at least two distinct original pixels per class for training. This minimum only gets the model running. For meaningful results, include representative examples of all expected surfaces, especially roofs and exposed soil.
-- Use one point per original pixel. Reserve spatially separate sites for evaluation. GeoAstra rejects training and evaluation points that share a source pixel or an aligned 20 m B11 cell. It cannot check whether the reference labels are correct or whether nearby points are independent.
-
-```python
-# File paths and GeoDataFrames both work.
-m.train_land_cover("training.gpkg", column="class", seed=42)
-report = m.validate_land_cover("test_points.geojson", column="class")
-print(report)
-print(f"Accuracy on {report.attrs['samples']} test points = {report.attrs['accuracy']:.1%}")
-cover = m.classify_land_cover()
-cover.to_geotiff("land_cover.tif")
-cover.show()
-```
-
-The forest uses 80 trees on one CPU worker. Inputs are blue, green, red, NIR, NDVI and NDWI. With B11 the model also uses SWIR, NDBI, BSI, MNDWI and IBI. Classification runs in strips on the 10 m grid and masks cells missing required inputs. The GeoTIFF records the class codes. Changing the scene clears the fitted model and validation results.
-
-The confusion matrix has predictions in rows and reference classes in columns. Overall accuracy counts uncertain predictions as misses. Class precision measures how often predictions of that class agreed with the test labels. It applies to the sample and cannot confirm an individual building. Inspect the latest results with `m.cover_report`.
 
 ## Work with the displayed pixels
 
@@ -165,7 +117,7 @@ print(np.nanmean(red))
 GeoAstra.bands()            # pandas table with names, units, valid counts and statistics
 ```
 
-The active view is the last map created or shown, or the last raster opened or shown. For several maps, call `m.image()` or `m.bands()` explicitly. A slider defaults to its right side. Use `m.image("left")` or `m.image("right")` for a specific date. A single date uses the left slot. **Before** and **After** refer to event timing. Two dates in the same phase are labelled **Earlier** and **Later**.
+The active view is the last map created or shown, or the last raster opened or shown. For several maps, call `m.image()` or `m.bands()` explicitly. A slider defaults to its right side. Use `m.image("left")` or `m.image("right")` for the original or estimated grid respectively.
 
 - `np.asarray(img)` exposes the array in **band, row, column** order. `img.to_numpy()` returns a copy. Select a band by name or by its 1-based number. Missing data are `NaN`. Use `np.nanmean` and other NaN-aware functions.
 - `img.sample(latitude, longitude)` returns a dictionary of band values. `img.sample_points(points)` returns a copy of a GeoPandas point GeoDataFrame with new band columns. Keep the input CRS defined. `m.add_vector(gdf)` accepts GeoDataFrames and GeoSeries as areas.
@@ -185,29 +137,7 @@ result.to_geotiff("ndvi.tif")
 result.show()
 ```
 
-Maxar and Vantor disaster views expose resampled RGB levels before web compression. Display colours can vary with rendering. Use **Download** and open the GeoTIFF to work on the exported grid. These images have no NIR band. RGB levels cannot provide NDVI or establish flood extent. For a Sentinel-2 estimate the inspector reads one pixel of the saved 2.5 m grid, with scaling applied.
-
-## Choose image dates
-
-Open **Disaster images → Image dates** and set **From** and **To**, or edit the dates in this example. Both endpoints are included. Leaving one blank gives an open-ended range.
-
-```python
-import GeoAstra
-
-m = GeoAstra.Map()
-m.events.search("Nepal", "Flood", start="2026-02-01", end="2026-09-18")
-m
-```
-
-```python
-# Optional in Jupyter. Wait for the current map jobs before reading values.
-await m.wait()
-m.bands()
-```
-
-The table from `GeoAstra.find_events("Nepal", "Flood", start="2026-02-01", end="2026-09-18")` lists collections whose **image time spans** overlap the range. The event date is separate. A collection can have gaps. The map checks actual acquisition dates and coverage at its centre. Narrowing the range can leave one image or none.
-
-**When a connection is slow**, use **Stop** below the map or `m.cancel()`, then try again. Old results cannot replace a newer selection. A network read already in progress can still finish in the background. **Reset** releases cached image views and keeps saved exports. Notebook button actions run searches, downloads and reconstruction in background jobs. Python scripts can use synchronous `m.find_images(...)` and `m.run()`. In Jupyter pass `interactive=True` to these methods for background operation. Catalogue tables use local metadata by default. To check for new Vantor collections, use `await GeoAstra.find_events_async("Nepal", "Flood")` or `GeoAstra.find_events(live=True)`. Check `table.attrs["catalog_note"]` for service issues.
+For a Sentinel-2 estimate, the inspector reads a pixel from the saved 2.5 m grid with scaling applied. To cancel an interactive request use **Stop** or `m.cancel()`. To wait for current map operations in a notebook, use `await m.wait()`.
 
 ## Choose a method
 

@@ -1,5 +1,16 @@
 # Changes
 
+## 0.13.0
+
+- Focus the map and starter notebook on Sentinel-2 reconstruction. Open **Enhance** to find scenes, read a GeoTIFF, compare estimates and verify exports. The land-cover training panel is gone. Existing Python classifiers remain available.
+- Remove the disaster viewer, catalogue assets, background refresh, example cells and the `m.events`, `find_events` and `find_events_async` interfaces. The previous viewer is preserved on the `drone-preview` branch for older notebooks.
+- Keep the current image on a failed local import. Preview RGB and RGBA orthomosaics from a local path or small upload. The model only accepts 10 m RGB-NIR inputs.
+
+## 0.12.2
+
+- The disaster panel flags two pre-event or two post-event dates, offers full-view date switching and compares RGB values where both previews have coverage.
+- Local GeoTIFF can preview a georeferenced RGB or RGBA drone mosaic by path without transferring the entire file through the notebook. Failed reads keep the current image. A drone preview cannot enter Sentinel-2 reconstruction.
+
 ## 0.12.1
 
 - Limit temporary CPU memory by processing autoencoder attention in groups of 512 queries while retaining the full tile for each group.

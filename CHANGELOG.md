@@ -1,5 +1,10 @@
 # Changes
 
+## 0.12.2
+
+- The disaster panel flags two pre-event or two post-event dates, offers full-view date switching and compares RGB values where both previews have coverage.
+- Local GeoTIFF can preview a georeferenced RGB or RGBA drone mosaic by path without transferring the entire file through the notebook. Failed reads keep the current image. A drone preview cannot enter Sentinel-2 reconstruction.
+
 ## 0.12.1
 
 - Limit temporary CPU memory by processing autoencoder attention in groups of 512 queries while retaining the full tile for each group.

@@ -79,7 +79,12 @@ class EventPanel:
         self.about = W.HTML(layout=full)
         self.left = W.Dropdown(options=[], description="Left", style=name, layout=W.Layout(width="100%"))
         self.right = W.Dropdown(options=[], description="Right", style=name, layout=W.Layout(width="100%"))
-        self.pick_box = W.VBox([self.left, self.right], layout=W.Layout(display="none"))
+        self.phase = W.HTML(layout=W.Layout(width="100%"))
+        self.delta = W.HTML(layout=W.Layout(width="100%"))
+        self.mode = W.ToggleButtons(options=[SLIDER, BEFORE, AFTER], style={"button_width": "65px"},
+                                    layout=W.Layout(width="auto", display="none"))
+        self.pick_box = W.VBox([self.phase, self.left, self.right, self.mode, self.delta],
+                               layout=W.Layout(display="none", width="100%", overflow="visible"))
         self.msg = W.HTML()
         row = lambda *w: W.HBox(w, layout=W.Layout(align_items="center", justify_content="space-between"))
         head = row(W.HTML('<div class="ss-title">Disaster images</div>', layout=W.Layout(flex="1")), self.clear, self.collapse)
@@ -100,7 +105,6 @@ class EventPanel:
 
         # the bar at the bottom of the map
         self.title = W.HTML()
-        self.mode = W.ToggleButtons(options=[SLIDER, BEFORE, AFTER], style={"button_width": "62px"})
         self.save = button("Download", "ss-blue", "download", "100px", "Save this view as GeoTIFF files")
         self.quit = button("Close", "ss-plain", "", "62px", "Close the disaster images")
         self.inspect = W.ToggleButton(description="Inspect", icon="eyedropper",
@@ -520,6 +524,8 @@ class EventPanel:
                if event.hazard == "Flood" else "")
             + (f'<details class="ss-note"><summary>Event description</summary>{about}</details>' if about else "")
         )
+        if "Drone preview" in self.host._layers:
+            self.host._layers["Drone preview"].visible = False
         if self.host.view.value != "Hide" and self.host._now:
             self.host.view.value = "Hide"
         self.host.compare_box.layout.display = "none"
@@ -574,6 +580,16 @@ class EventPanel:
         self.left.value = left["key"]
         self.right.value = right["key"] if right else None
         self.pair = (left, right)
+        kind = "pre-event" if left["before"] else "post-event"
+        if right and not split:
+            label = f"Both images marked {kind}. No before/after pair here."
+        elif not right:
+            label = f"Only one date here · {kind}."
+        else:
+            label = ""
+        self.phase.value = (f'<div class="ss-stat" style="color:#85430b;background:#fff3d9">'
+                            f'{label}</div>') if label else ""
+        self.phase.layout.display = "" if label else "none"
         self.pick_box.layout.display = ""
 
     def _sides(self):
@@ -609,6 +625,8 @@ class EventPanel:
     def _draw(self, preview=False):
         """Keep remote reads off the notebook event loop. Only the newest view may publish."""
         self._cancel_draw()
+        self.delta.value = ""
+        self.mode.layout.display = "none"
         start = time.monotonic()
         bounds, size = self._view
         self.save.disabled = True
@@ -766,7 +784,7 @@ class EventPanel:
                 self.host.map.add(self._images[side])
         if fresh:
             self.mode.value = SLIDER
-            self.mode.layout.display = "" if both else "none"
+        self.mode.layout.display = "" if both else "none"
         if both:
             labels = ("Earlier", "Later") if self.pair[0]["before"] == self.pair[1]["before"] else (BEFORE, AFTER)
             options = [(SLIDER, SLIDER), (labels[0], BEFORE), (labels[1], AFTER)]
@@ -782,10 +800,32 @@ class EventPanel:
             self._say("Preview · Loading finer detail…", "#17638A")
             self.title.value = "<b>Preview</b> · " + self.title.value
             return
+        if both and self._pixels is not None:
+            self.delta.value = self._difference(*self._pixels[1])
         self._footprints()
         self.save.disabled = False
         note = " · Gaps in grey" if coverage < 0.999 else ""
         self._say(f"Loaded in {time.monotonic() - start:.1f} s{note}", "#007465")
+
+    @staticmethod
+    def _difference(a, b):
+        """Compare only overlapping screen pixels on the same grid, before display compression."""
+        total = count = 0
+        for y in range(0, a.shape[1], 128):
+            x, z = a[:, y:y + 128], b[:, y:y + 128]
+            good = (x[3] > 0) & (z[3] > 0)
+            count += int(good.sum())
+            diff = np.abs(np.subtract(x[:3], z[:3], dtype=np.int16))
+            total += int(diff.sum(where=good[None, :, :]))
+        if not count:
+            return "<small>No shared visible pixels in this view.</small>"
+        if not total:
+            return f"<small>Identical RGB on {count:,} shared preview pixels.</small>"
+        mean = total / (3 * count)
+        value = f"{mean:.1f}" if mean >= 0.1 else "&lt;0.1"
+        return (f'<details class="ss-note"><summary>Mean RGB difference · {value} / 255</summary>'
+                f'Mean absolute channel difference across {count:,} shared preview pixels. '
+                'Light, shadows and alignment affect it. This cannot confirm damage.</details>')
 
     def _text(self, both):
         left, right = self.pair
@@ -795,7 +835,7 @@ class EventPanel:
         if both:
             text = f"<b>{escape(e.title)}</b> · {e.when}<br>{tag(left)} &nbsp; → &nbsp; {tag(right)}"
             if left["before"] == right["before"]:
-                text += f"<br><small>Both images are from {'before' if left['before'] else 'after'} the event.</small>"
+                text += f"<br><small>Both images are marked {'pre-event' if left['before'] else 'post-event'}.</small>"
         else:
             text = f"<b>{escape(e.title)}</b> · {e.when}<br>Only one image here: {tag(one)}, {'before' if one['before'] else 'after'} the event"
         self.title.value = text + f"<br><small>{E.LICENSE}</small>"
@@ -861,6 +901,8 @@ class EventPanel:
         self._pixels = None
         self.host._reset_readout()
         self._images, self._lines, self._shown = {}, None, None
+        self.delta.value = ""
+        self.mode.layout.display = "none"
         self.save.disabled = True
         if self._base_opacity is not None:
             self.host.base.opacity = self._base_opacity
@@ -901,6 +943,8 @@ class EventPanel:
         self._restore_sentinel()
 
     def _restore_sentinel(self):
+        if "Drone preview" in self.host._layers:
+            self.host._layers["Drone preview"].visible = True
         if self.host._now and self.bar.layout.display == "none":
             self.host.compare_box.layout.display = ""
             self.host.compare("Slider" if "Slider" in self.host.view.options else "10 m")

@@ -377,9 +377,12 @@ class GeoAstra(W.VBox):
             layout=full,
         )
         self.up_img = W.FileUpload(
-            accept=".tif,.tiff", multiple=False, description="Open 10 m GeoTIFF", layout=full
+            accept=".tif,.tiff", multiple=False, description="Open small GeoTIFF", layout=full
         )
         self.up_img.add_class("ss-plain")
+        self.drone_path = W.Text(placeholder="Paste the local .tif path", layout=full)
+        self.drone_button = _button("Preview drone GeoTIFF", "ss-blue", "image")
+        self.local_status = W.HTML(layout=W.Layout(width="100%"))
         self.encoding = W.Dropdown(
             options=[
                 ("Auto · metadata / dtype", "auto"),
@@ -402,7 +405,7 @@ class GeoAstra(W.VBox):
             value="custom" if self.model is not None else self._initial_method,
             description="Method",
             style=name,
-            layout=full,
+            layout=W.Layout(width="100%"),
         )
         self.hint = W.HTML(layout=W.Layout(margin="0px 3px"))
         more = [
@@ -413,11 +416,17 @@ class GeoAstra(W.VBox):
             ),
         ]
         upload = [
-            W.HTML("Use four bands in order<br><b>Red · Green · Blue · NIR</b>"),
+            W.HTML("<b>Drone preview</b><br><small>Paste a file path on the kernel computer. "
+                   "Large RGB orthomosaics stay on disk.</small>"),
+            self.drone_path,
+            self.drone_button,
+            self.local_status,
+            W.HTML("<b>Small uploads · up to 64 MiB</b><br><small>RGB or RGBA opens a preview. For reconstruction "
+                   "use 10 m red, green, blue and NIR in that order.</small>"),
             self.encoding,
             self.up_img,
             W.HTML(
-                "<small>North-up, 10 m grid, up to 1000 × 1000 pixels. Mask clouds before uploading.</small>"
+                "<small>For reconstruction use a north-up grid up to 1000 × 1000 pixels and mask clouds first.</small>"
             ),
         ]
         formats = ".gpkg,.geojson,.json,.parquet,.geoparquet,.pq"
@@ -628,6 +637,9 @@ class GeoAstra(W.VBox):
             lambda c: None if self._selecting else self._safe(self.find, self._on_pick)(), "value"
         )
         self.up_img.observe(self._safe(self.go, self._on_own), "value")
+        self.drone_button.on_click(self._safe(
+            self.drone_button, lambda: self.preview_drone(self.drone_path.value, interactive=True)
+        ))
         self.go.on_click(self._safe(self.go, lambda: self.run(interactive=True)))
         self.view.observe(lambda c: c["new"] and self._look(c["new"]), "value")
         self.save.on_click(self._safe(self.save, self.download))
@@ -637,6 +649,8 @@ class GeoAstra(W.VBox):
         self.msg.value = (
             f"<div style='color:{color};line-height:1.45;padding:4px 2px'>{text}</div>" if text else ""
         )
+        local = self._sections["upload"][1].layout.display != "none"
+        self.local_status.value = self.msg.value if color == RED and local else ""
 
     def _status(self, key, label):
         if label:
@@ -760,7 +774,7 @@ class GeoAstra(W.VBox):
         )
 
     def _opacity(self, value):
-        for k in (LOW, HIGH):
+        for k in (LOW, HIGH, "Drone preview"):
             if k in self._layers:
                 self._layers[k].opacity = value
         self.events.opacity(value)
@@ -1080,6 +1094,9 @@ class GeoAstra(W.VBox):
         self._swir_job.cancel()
         self._drop(LOW)
         self._drop(HIGH)
+        self._drop("Drone preview")
+        for widget in (self.method, self.hint, self.go):
+            _show(widget, True)
         self._now, self.files, self.audit, self._bounds = None, {}, {}, None
         self._reset_readout()
         _show(self.summary, False)
@@ -1089,14 +1106,14 @@ class GeoAstra(W.VBox):
 
     def _show_original(self, lr, crs, t, info, stamp, title, preview=None):
         """Put the real 10 m image on the map, exactly at its place."""
+        if preview is None:
+            look = core.stretch_of(lr)
+            preview = look, core.map_overlay(lr, crs, t, look, False)
         self._clear_images()
         self.events.close()
         self.open_panel(True)
         if not self._base_selected:
             self.basemap.value = "Satellite"
-        if preview is None:
-            look = core.stretch_of(lr)
-            preview = look, core.map_overlay(lr, crs, t, look, False)
         self._now = dict(lr=lr, crs=crs, t=t, info=info, stamp=stamp, title=title, look=preview[0])
         box = self._overlay(LOW, *preview[1])
         self._bounds = (*box[0], *box[1])
@@ -1116,7 +1133,8 @@ class GeoAstra(W.VBox):
             (east - west) / 700, (north - south) / np.cos(np.radians((south + north) / 2)) / 560, 1e-7
         )  # degrees per screen pixel
         self.map.center = (float((south + north) / 2), float((west + east) / 2))
-        self.map.zoom = max(closer, int(np.clip(np.floor(np.log2(360 / 256 / wide)), 3, 17)))
+        limit = 22 if "Drone preview" in self._layers else 17
+        self.map.zoom = max(closer, int(np.clip(np.floor(np.log2(360 / 256 / wide)), 3, limit)))
 
     # ---------------- search ----------------
     def search(self, place, *, interactive=False):
@@ -1384,39 +1402,78 @@ class GeoAstra(W.VBox):
         """Use a local 10 m RGB-NIR GeoTIFF."""
         self._own(os.path.basename(path), path, encoding)
 
-    def _own(self, name, data, encoding=None):
-        self._clear_images()
-        self._say("Reading your image…", GREY)
+    def preview_drone(self, path, *, interactive=False):
+        """Display a local RGB orthomosaic without uploading it or running OpenSR."""
+        path = Path(str(path).strip().strip('"')).expanduser()
+        if not path.is_file():
+            raise ValueError("Paste a GeoTIFF file path on the computer running this notebook.")
+        return self._own(path.name, path, drone=True, interactive=interactive)
+
+    def _own(self, name, data, encoding=None, *, drone=False, interactive=False):
+        from rasterio.enums import ColorInterp
+        from .drone import preview
+
+        auto = encoding is None
         encoding = encoding or self.encoding.value
-        lr, crs, t = core.read_low_res(data, encoding)
-        self._drop("area")
-        self.draw.clear()
-        self.area, self.images, self.pick.options = None, [], []
-        self._own_name = name
-        self._show_original(
-            lr,
-            crs,
-            t,
-            {
-                "Image": name,
-                "Source": "Local GeoTIFF",
-                "Encoding": encoding,
-                "Quality": "Cloud masking is the responsibility of the input provider",
-            },
-            "my_image",
-            name,
-        )
-        self.fit_area()
-        self.open_section(None)
-        self._say("Check the band order and cloud mask before running.", GREEN)
+
+        def prepare(_):
+            with core.local_source(data) as src:
+                if drone or (auto and (src.count == 3 or ColorInterp.alpha in src.colorinterp)):
+                    return True, preview(src), src.shape
+                lr = core._read(src, encoding)
+                look = core.stretch_of(lr)
+                overlay = core.map_overlay(lr, src.crs, src.transform, look, False)
+                return False, (look, overlay), (lr, src.crs, src.transform)
+
+        def publish(result):
+            # Only replace the current map after decoding and projecting the new image.
+            is_drone, view, content = result
+            self._drop("area")
+            self.draw.clear()
+            self.area, self.images, self.pick.options = None, [], []
+            self._own_name = name
+            if is_drone:
+                self.events.close()
+                self._clear_images()
+                self.open_panel(True)
+                box = self._overlay("Drone preview", *view)
+                self._bounds = (*box[0], *box[1])
+                self.summary.value = (
+                    f'<div class="ss-stat"><b>{escape(name[:40])}</b><br>'
+                    f'{content[1]} × {content[0]} px · RGB preview only</div>'
+                )
+                _show(self.summary, True)
+                for widget in (self.method, self.hint, self.go):
+                    _show(widget, False)
+                self._say("Display only. OpenSR requires 10 m Sentinel-2 RGB and NIR.", GREEN)
+            else:
+                info = {"Image": name, "Source": "Local GeoTIFF", "Encoding": encoding,
+                        "Quality": "Cloud masking is the responsibility of the input provider"}
+                self._show_original(*content, info, "my_image", name, preview=view)
+                self._say("Check the band order and cloud mask before running.", GREEN)
+            self.fit_area()
+            self.open_section(None)
+
+        self.local_status.value = ""
+        return self._job.start("Reading local image…", prepare, publish,
+                               timeout=300, interactive=interactive)
 
     def _on_own(self):
-        for name, data in _uploaded(self.up_img).items():
-            self._own(name, data)
+        if not self.up_img.value:
+            return
+        try:
+            if self.up_img.value[0]["size"] > 64 * 1024**2:
+                raise ValueError("For a large drone GeoTIFF, paste its file path in Drone preview.")
+            for name, data in _uploaded(self.up_img).items():
+                self._own(name, data, interactive=True)
+        finally:
+            self.up_img.value = ()
 
     # ---------------- run ----------------
     def run(self, uncertainty=None, *, validate=None, interactive=False):
         """Create a checked estimate and return its file paths."""
+        if "Drone preview" in self._layers:
+            raise ValueError("Drone imagery is display only. Load 10 m RGB-NIR data for OpenSR.")
         if not self._now:
             raise ValueError("First draw a box or load a local GeoTIFF.")
         self.events.close()

@@ -61,6 +61,18 @@ Run the import cell in every new kernel. If you used `import GeoAstra as ga`, ca
 
 The default map opens at world extent. To start in Lahore use `GeoAstra.Map(center=(31.505, 74.295), zoom=14)`.
 
+## Drone orthomosaics
+
+In **Tools → Local GeoTIFF**, paste the path to a georeferenced RGB or RGBA orthomosaic and click **Preview drone GeoTIFF**. On a local Windows kernel, **Copy as path** in File Explorer works, including the quotation marks. A remote kernel needs a path on its own machine. For large rasters always use the path field. The file picker sends the entire file to the kernel before Python can check its size.
+
+```python
+m.preview_drone(r"D:\Survey\orthomosaic.tif")
+```
+
+The map reads a preview up to 1536 pixels on the long side, respects transparency and stretches high-bit-depth colours for display. It uses labelled RGB bands or assumes RGB order for unlabelled bands. It leaves the file unchanged. The small-file picker also recognises RGB and RGBA GeoTIFFs. Use the path field for a four-band drone mosaic with an unlabelled fourth band. An ordinary camera photo needs georeferencing and orthorectification first.
+
+A successful preview replaces the active analysis. Saved exports stay on disk. OpenSR still requires 10 m RGB and NIR input. Load a suitable image to return to reconstruction.
+
 ## Disaster images, before and after
 
 Open the **triangle** at the top right. Choose **Maxar**, type `Pakistan` and choose **Flood**. Select **Pakistan floods** in the list. You can also press **Find** or Enter to open the newest match for your text.
@@ -93,6 +105,8 @@ A disaster label describes a collection. Visibility of floodwater varies with pl
 | --- | --- | --- |
 | Sindh · Village | 1040010076369100 | 10300100D9410100 |
 | Sindh · Canal | 1040010076369100 | 10300100D9316B00 |
+
+Use the two date buttons next to the selectors to switch the whole map between acquisitions. The slider shows the two sides of a continuous location. The warning above the dates indicates when both have the same event phase. **Mean RGB difference** averages absolute red, green and blue differences on shared valid preview pixels before display compression. It depends on zoom, lighting, shadows, motion and alignment. It cannot establish damage.
 
 Both dates must cover the map centre. Gaps are grey, and missing coverage clears the old comparison. If the collection covers only one phase, the map identifies it and labels different dates **Earlier** and **Later**. For events with only a month, the first of that month divides the phases.
 

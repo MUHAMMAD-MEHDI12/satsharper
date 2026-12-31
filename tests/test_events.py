@@ -529,3 +529,47 @@ def test_preview_stays_display_only_on_network_failure(world, tmp_path, monkeypa
         assert not p._images and not m._statuses
 
     asyncio.run(exercise())
+
+
+def test_same_phase_notice_and_comparison(world, tmp_path):
+    p = ss.Map(folder=str(tmp_path)).events
+    p.search("Libya", "Flood", start="2023-09-13", end="2023-09-20")
+    assert "Both images marked post-event" in p.phase.value
+    assert p.mode in p.pick_box.children and p.mode.layout.display == ""
+    assert p.left.description == "Earlier" and "Mean RGB difference" in p.delta.value
+    p.mode.value = "Before"
+    assert p._images["Before"].visible and not p._images["After"].visible
+    p.mode.value = "After"
+    assert p._images["After"].visible and not p._images["Before"].visible
+    p.close()
+    assert not p.delta.value
+    p.search("Libya", "Flood")
+    assert not p.phase.value and "Mean RGB difference" in p.delta.value
+
+
+def test_joint_visibility_only():
+    from geoastra.event_ui import EventPanel
+    a = np.full((4, 256, 7), 255, "uint8")
+    b = a.copy()
+    b[:, 128:] = 0
+    assert "Identical RGB on 896" in EventPanel._difference(a, b)
+    b[0, :128] = 0
+    assert "85.0 / 255" in EventPanel._difference(a, b)
+    a[3, :128] = 0
+    assert "No shared" in EventPanel._difference(a, b)
+
+
+def test_drone_and_disaster_layers_are_exclusive(world, tmp_path):
+    from test_drone import mosaic
+
+    m = ss.Map(folder=tmp_path)
+    m.events.open("Libya-Floods-Sept-2023")
+    assert m.base.opacity == 0
+    m.preview_drone(mosaic(tmp_path / "flight.tif", alpha=True))
+    drone = m._layers["Drone preview"]
+    assert m.base.opacity == 1 and drone.visible and not m.events._images
+    m.events.open("Libya-Floods-Sept-2023")
+    assert not drone.visible
+    m.events.close()
+    m.fit_area()
+    assert drone.visible and m.base.opacity == 1 and m.map.zoom > 17

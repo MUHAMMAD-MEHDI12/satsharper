@@ -21,7 +21,7 @@ def _sums(delta):
     return np.stack([np.abs(delta).sum(axis=1), np.square(delta).sum(axis=1), delta.sum(axis=1)])
 
 
-def reduced_resolution(lr: np.ndarray, model=None, *, seed: int = 42) -> dict:
+def reduced_resolution(lr: np.ndarray, model=None, *, seed: int = 42, refine=False) -> dict:
     """Simulate 40 m box averages and reconstruct known 10 m cells. This
     proxy cannot measure the accuracy of features estimated on a 2.5 m grid."""
     h, w = (n // 4 * 4 for n in lr.shape[1:])
@@ -46,7 +46,8 @@ def reduced_resolution(lr: np.ndarray, model=None, *, seed: int = 42) -> dict:
         "pixels": count,
         "nearest": score(coarse.repeat(4, 1).repeat(4, 2)),
         "bicubic": score(cubic(coarse, correct=False)),
-        "estimate": score(super_resolve(coarse, model, seed=seed)),
+        "cpu": score(cubic(coarse)),
+        "estimate": score(super_resolve(coarse, model, seed=seed, refine=refine)),
     }
 
 

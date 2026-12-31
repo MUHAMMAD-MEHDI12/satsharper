@@ -14,7 +14,7 @@ import numpy as np
 from . import core, inspector, raster
 from .jobs import Job
 from ._version import __version__
-from .model import AI_MODES, resolve
+from .model import AI_MODES, REFINED_MODES, resolve
 from .sources import search_place
 from .swipe import Swipe
 from .vector import ACCEPT, HELP, area_of, for_map, read_vector
@@ -220,7 +220,7 @@ class GeoAstra(W.VBox):
         center=(36.40, 74.55),
         zoom=12,
         folder="geoastra_output",
-        method="cpu",
+        method="refined",
         seed=42,
     ):
         self.source, self.model, self.folder = source, model, folder
@@ -367,7 +367,7 @@ class GeoAstra(W.VBox):
         )
         self.unc = W.Checkbox(False, description="Save spread across 5 AI runs", indent=False, layout=full)
         self.proxy = W.Checkbox(
-            self.model is None and self._initial_method == "cpu",
+            self.model is None and self._initial_method in ("refined", "cpu"),
             description="Test reconstruction at 10 m",
             indent=False,
             layout=full,
@@ -394,6 +394,8 @@ class GeoAstra(W.VBox):
             options=[("Custom model", "custom")]
             if self.model is not None
             else [
+                ("CPU · Refined", "refined"),
+                ("AI · Balanced", "opensr_balanced"),
                 ("CPU · Bicubic", "cpu"),
                 ("AI · Fast (3 steps)", "opensr"),
                 ("AI · Detail (100 steps)", "opensr_detail"),
@@ -735,7 +737,7 @@ class GeoAstra(W.VBox):
             head.icon = "chevron-down" if k == name else "chevron-right"
 
     def _method_change(self, change=None):
-        cpu = self.method.value == "cpu"
+        cpu = self.method.value in ("cpu", "refined")
         self.unc.disabled = cpu
         if cpu:
             self.unc.value = False
@@ -744,7 +746,11 @@ class GeoAstra(W.VBox):
         self.hint.value = (
             "<small>"
             + (
-                "Fast interpolation · no AI or GPU required"
+                "Refines edges using source residuals. Runs locally without a model download."
+                if self.method.value == "refined"
+                else "OpenSR · 3 steps with limited AI texture. First run downloads 1.13 GB."
+                if self.method.value == "opensr_balanced"
+                else "Fast interpolation · no AI or GPU required"
                 if cpu
                 else "OpenSR DDIM · 100 steps per tile. Start with a 1 km box. First run downloads 1.13 GB. Fine features are estimates."
                 if self.method.value == "opensr_detail"
@@ -1507,7 +1513,8 @@ class GeoAstra(W.VBox):
 
         if method in AI_MODES:
             notify(self._say, f"{meta['Sampler']} per tile · {meta['Device']}. Preparing first tile…", GREY)
-        hr = core.super_resolve(lr, predictor, seed=seed, progress=progress)
+        refine = model is None and method in REFINED_MODES
+        hr = core.super_resolve(lr, predictor, seed=seed, progress=progress, refine=refine)
         notify(self._say, "Checking the exported pixels…", GREY)
         folder = Path(output)
         folder.mkdir(parents=True, exist_ok=True)
@@ -1537,7 +1544,7 @@ class GeoAstra(W.VBox):
             raise ValueError(f"Grid, mask or reflectance check failed. Inspect {files['report']}.")
         if spread:
             files["uncertainty"] = d / "ai_uncertainty_2_5m.tif"
-            std = core.uncertainty(lr, predictor, progress=progress)
+            std = core.uncertainty(lr, predictor, progress=progress, refine=refine)
             core.save_tif(
                 files["uncertainty"],
                 std,
@@ -1550,11 +1557,11 @@ class GeoAstra(W.VBox):
             info["Spread seeds"] = [100, 101, 102, 103, 104]
         proxy = {"status": "disabled"}
         if validate:
-            notify(self._say, "Comparing reconstruction with known 10 m pixels…", GREY)
-            proxy = reduced_resolution(lr, predictor, seed=seed)
+            notify(self._say, "Testing reconstruction against known 10 m pixels…", GREY)
+            proxy = reduced_resolution(lr, predictor, seed=seed, refine=refine)
             if proxy["status"] == "ok":
                 text += "\n\n40 m → 10 m proxy test, reflectance RMSE\n"
-                text += "\n".join(f"{k}   {proxy[k]['rmse']:.6f}" for k in ("nearest", "bicubic", "estimate"))
+                text += "\n".join(f"{k}   {proxy[k]['rmse']:.6f}" for k in ("nearest", "bicubic", "cpu", "estimate"))
                 text += f"\nEvaluated on {proxy['pixels']} pixels. This is a reduced-scale test only."
             else:
                 text += "\n" + proxy["reason"]
@@ -1646,10 +1653,18 @@ class GeoAstra(W.VBox):
             body += '<div class="ss-note"><b>40 m → 10 m test</b> · reflectance RMSE</div>'
             for k, label in (
                 ("nearest", "Nearest neighbour"),
-                ("bicubic", "Bicubic"),
+                ("bicubic", "Ordinary bicubic"),
+                ("cpu", "Constrained bicubic"),
                 ("estimate", "Selected method"),
             ):
                 body += self._metric(label, f"{proxy[k]['rmse']:.5f}")
+            baseline, current = proxy["cpu"]["rmse"], proxy["estimate"]["rmse"]
+            if baseline > 1e-8:
+                delta = 100 * (current / baseline - 1)
+                result = "About the same" if abs(delta) < 0.05 else f"{abs(delta):.1f}% {'lower' if delta < 0 else 'higher'}"
+                body += self._metric("Error vs constrained bicubic", result)
+                if delta > 0.05:
+                    body += '<div class="ss-note">Constrained bicubic had lower error in this test. Try CPU · Bicubic.</div>'
         body += '<div class="ss-note">Block means are constrained by design. Open Reference to test fine detail against independent imagery.</div>'
         self.quality.value = body
         self.reference_upload.disabled = not passed

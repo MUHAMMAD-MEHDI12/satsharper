@@ -1,5 +1,11 @@
 # Changes
 
+## 0.14.0
+
+- CPU · Refined is the new default in Map and sharpen. It back-projects the signed reconstruction residual before imposing source block means. Use method="cpu" for the previous deterministic result.
+- AI · Balanced uses the pretrained OpenSR Fast prediction with a contrast-limited contribution to the refined grid. Its extra detail is estimated. Fast and Detail keep their previous sampling settings.
+- The optional 40 m to 10 m comparison reports the constrained bicubic score and flags when the selected method has higher error. Added a fixed-window evaluation script and regression tests for masked boundaries and AI blending.
+
 ## 0.13.0
 
 - Focus the map and starter notebook on Sentinel-2 reconstruction. Open **Enhance** to find scenes, read a GeoTIFF, compare estimates and verify exports. The land-cover training panel is gone. Existing Python classifiers remain available.

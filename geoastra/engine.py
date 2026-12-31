@@ -8,6 +8,8 @@ from PIL import Image
 SCALE = 4
 TILE, OVERLAP = 128, 24
 STRIP = 64
+AI_SHARE = 0.15
+CONTRAST_LIMIT = 0.30
 Progress = Callable[[int, int], None]
 Model = Callable[[Any], Any]
 
@@ -42,12 +44,14 @@ def keep_measured_values(hr: np.ndarray, lr: np.ndarray) -> np.ndarray:
     return out
 
 
-def cubic(x: np.ndarray, progress: Progress | None = None, *, correct: bool = True) -> np.ndarray:
+def cubic(x: np.ndarray, progress: Progress | None = None, *, correct: bool = True,
+          valid: np.ndarray | None = None) -> np.ndarray:
     """Interpolate with two context rows to prevent strip seams. Replicate
     cells bordering missing data instead of interpolating across mask edges."""
     b, h, w = x.shape
     out = np.empty((b, h * SCALE, w * SCALE), dtype=np.float32)
-    valid = (x > 0).all(axis=0)
+    if valid is None:
+        valid = (x > 0).all(axis=0)
     border = None if valid.all() else np.pad(valid, 2, mode="edge")
     for r in range(0, h, STRIP):
         end = min(h, r + STRIP)
@@ -68,6 +72,49 @@ def cubic(x: np.ndarray, progress: Progress | None = None, *, correct: bool = Tr
             _correct(part, low)
         if progress:
             progress(end, h)
+    return out
+
+
+def _refined(x, detail=None, progress=None):
+    """Back-project the signed coarse residual, then preserve measured block means.
+
+    Two cubic passes each need a two-row halo. Reuse the OpenSR buffer when
+    present. Both inputs to the blend already have the same source means.
+    """
+    from .jobs import checkpoint
+
+    b, height, width = x.shape
+    out = detail if detail is not None else np.empty((b, SCALE * height, SCALE * width), "float32")
+    for r in range(0, height, STRIP):
+        checkpoint()
+        end = min(height, r + STRIP)
+        start, stop = max(0, r - 4), min(height, end + 4)
+        low = x[:, start:stop]
+        valid = (low > 0).all(axis=0)
+        base = cubic(low, correct=False, valid=valid)
+        residual = low - block_mean(base)
+        # Residuals may be negative. Only the source mask determines validity.
+        base += cubic(residual, correct=False, valid=valid)
+        part = base[:, (r - start) * SCALE:(end - start) * SCALE]
+        _correct(part, x[:, r:end])
+        dst = out[:, r * SCALE:end * SCALE]
+        if detail is None:
+            dst[:] = part
+        else:
+            # Retain at most 15% of the difference from OpenSR. Reduce that
+            # share further when the network adds unsupported local contrast.
+            shape = (b, end - r, SCALE, width, SCALE)
+
+            def span(a):
+                return np.ptp(a.reshape(shape), axis=(2, 4))
+
+            gain = np.minimum(AI_SHARE, CONTRAST_LIMIT * span(part) / np.maximum(span(dst), 1e-8))
+            dst -= part
+            blocks = dst.reshape(shape)
+            blocks *= gain[:, :, None, :, None]
+            dst += part
+        if progress:
+            progress(end, height)
     return out
 
 
@@ -125,9 +172,11 @@ def _tiled(x: np.ndarray, model: Model, seed: int, progress: Progress | None) ->
 
 
 def super_resolve(
-    lr: np.ndarray, model: Model | None = None, seed: int = 42, progress: Progress | None = None
+    lr: np.ndarray, model: Model | None = None, seed: int = 42, progress: Progress | None = None,
+    *, refine: bool = False,
 ) -> np.ndarray:
-    """Estimate a 4× grid. A missing model selects deterministic CPU interpolation."""
+    """Estimate a 4× grid. refine=True uses back-projection on CPU and
+    limits AI residuals when a model is supplied. Missing pixels stay masked."""
     x = np.asarray(lr, dtype="float32")
     if x.ndim != 3 or x.shape[0] != 4 or not x.size or max(x.shape[1:]) > 1000:
         raise ValueError("Expected four bands with 1 to 1000 rows and columns.")
@@ -140,11 +189,12 @@ def super_resolve(
         x = x.copy()
         x[:, invalid] = 0
     if model is None:
-        return cubic(x, progress)
-    return _tiled(x, model, seed, progress)
+        return _refined(x, progress=progress) if refine else cubic(x, progress)
+    result = _tiled(x, model, seed, progress)
+    return _refined(x, detail=result) if refine else result
 
 
-def uncertainty(lr: np.ndarray, model: Model, runs: int = 5, progress: Progress | None = None) -> np.ndarray:
+def uncertainty(lr: np.ndarray, model: Model, runs: int = 5, progress: Progress | None = None, *, refine=False) -> np.ndarray:
     """Mean across bands of population SD across seeds, via online variance."""
     if model is None or runs < 2:
         raise ValueError("Run-to-run spread requires a stochastic model and at least two runs.")
@@ -154,7 +204,7 @@ def uncertainty(lr: np.ndarray, model: Model, runs: int = 5, progress: Progress 
             if progress:
                 progress(k * n + i, runs * n)
 
-        value = super_resolve(lr, model, seed=100 + k, progress=step)
+        value = super_resolve(lr, model, seed=100 + k, progress=step, refine=refine)
         if k == 0:
             mean = value
             m2 = np.zeros_like(mean)

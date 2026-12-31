@@ -5,7 +5,7 @@ import json
 import requests
 
 from geoastra import reduced_resolution
-from geoastra.model import resolve
+from geoastra.model import REFINED_MODES, resolve
 from geoastra.sources import OpenData
 
 ITEM = "S2B_MSIL2A_20251102T053909_R005_T43RDQ_20251102T074606"
@@ -36,9 +36,9 @@ def main() -> None:
     if x.shape != (4, 269, 250) or crs.to_epsg() != 32643 or (t.c, t.f) != (431800, 3487130):
         raise ValueError("The source grid has changed. Inspect the new metadata before comparing scores.")
     results = {"scene": ITEM, "source": source.describe(ITEM), "crs": str(crs), "transform": list(t)[:6]}
-    for method in ["cpu", "opensr"] if args.ai else ["cpu"]:
+    for method in ["cpu", "refined", "opensr", "opensr_balanced"] if args.ai else ["cpu", "refined"]:
         model, settings = resolve(method, seed=42)
-        results[method] = {"settings": settings, "scores": reduced_resolution(x, model, seed=42)}
+        results[method] = {"settings": settings, "scores": reduced_resolution(x, model, seed=42, refine=method in REFINED_MODES)}
     print(json.dumps(results, indent=2, allow_nan=False))
 
 

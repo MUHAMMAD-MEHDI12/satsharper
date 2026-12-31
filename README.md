@@ -20,13 +20,13 @@ In [GeoAstra.ipynb](GeoAstra.ipynb), set `USE_AI = True` in the first code cell 
 %pip install -U "GeoAstra[ai] @ https://api.github.com/repositories/1514165302/zipball/main"
 ```
 
-Restart the kernel after upgrading, then run this cell. The map opens over Lahore. Use `opensr` for a fast first pass or `opensr_detail` for 100 DDIM steps.
+Restart the kernel after upgrading, then run this cell. The map opens over Lahore. Start with `opensr_balanced` for restrained AI texture or `refined` for a deterministic CPU result.
 
 ```python
 import GeoAstra as ga
 
 print("GeoAstra", ga.__version__)
-m = ga.Map(center=(31.505, 74.295), zoom=14, method="opensr", seed=42)
+m = ga.Map(center=(31.505, 74.295), zoom=14, method="opensr_balanced", seed=42)
 m
 ```
 
@@ -145,12 +145,18 @@ For a Sentinel-2 estimate, the inspector reads a pixel from the saved 2.5 m grid
 
 | Method | How it works | Requirements |
 | --- | --- | --- |
-| CPU · Bicubic | Cubic interpolation in strips, followed by a correction to preserve source block means. Near missing data the parent value is replicated. | Default, deterministic, no weights |
+| CPU · Refined | Corrects the coarse residual of cubic interpolation, then preserves the source block means. | Default for Map and sharpen. CPU only, no weights |
+| AI · Balanced | Adds a limited share of OpenSR Fast detail to the refined result. The reconstruction is more conservative than Fast. | Python 3.12+, AI extra, CUDA or CPU |
+| CPU · Bicubic | Cubic interpolation in strips, followed by a correction to preserve source block means. Near missing data the parent value is replicated. | Deterministic, no weights |
 | AI · Fast (3 steps) | OpenSR LDSR-S2 with DPM-Solver++ and back-projection. Useful for a first look. | Python 3.12+, AI extra, CUDA or CPU |
 | AI · Detail (100 steps) | The same weights with DDIM and back-projection. Compare the texture against Fast on the same window. More steps do not establish higher accuracy. | Same AI extra. Start with one 128 × 128 patch. A GPU is recommended. |
 | Custom | Supply a callable via `model=` that maps a float32 Torch tensor of shape (1, 4, 128, 128) to (1, 4, 512, 512). | PyTorch and your own model |
 
-**Upgrading from 0.2** changes the default to constrained bicubic. To use OpenSR, install its dependencies and select the AI method explicitly.
+**How the refinement works.** Let C be the cubic upsampler, D the aligned 4 × 4 block mean and X the input. The first pass gives B = C(X). Refined adds C(X − D(B)) to B, then restores each source mean and bounds the reflectances. A four-row halo prevents processing seams. Mask edges repeat the parent pixel. This is a reconstruction constraint. It cannot establish subpixel truth.
+
+Balanced starts with Refined and blends toward the OpenSR Fast estimate. Per band and per 4 × 4 block, the weight is the smaller of 0.15 and 0.30 times the Refined range divided by the Fast range, with a small denominator floor. A flat refined block therefore receives no new texture. These fixed limits are design choices. They can suppress both spurious and genuine texture. This uses the existing OpenSR weights and one inference pass. No additional model download is needed.
+
+To reproduce the previous output, request `cpu`, `opensr` or `opensr_detail`. The lower-level array function `super_resolve` retains its original behavior unless you pass `refine=True`.
 
 ```python
 %pip install -U "GeoAstra[ai] @ https://api.github.com/repositories/1514165302/zipball/main"
@@ -161,7 +167,7 @@ m = GeoAstra.Map(method="opensr_detail", seed=42)  # use "opensr" for Fast
 m
 ```
 
-Pass the same method to `GeoAstra.sharpen("scene.tif", method="opensr_detail")` for a local GeoTIFF. Both AI modes blend overlapping tiles. The input geometry, no-data mask and 4 × 4 band means constrain the final output. For source values encoded at 0.0001 increments, each group of 16 output integers sums to exactly 16 times the original integer. The export uses the nearest representable sum for finer input precision. Generated details can still be wrong.
+Pass the same method to `GeoAstra.sharpen("scene.tif", method="opensr_detail")` for a local GeoTIFF. All AI modes blend overlapping tiles. The input geometry, no-data mask and 4 × 4 band means constrain the final output. For source values encoded at 0.0001 increments, each group of 16 output integers sums to exactly 16 times the original integer. The export uses the nearest representable sum for finer input precision. Generated details can still be wrong.
 
 **Compare at full detail.** Select **Inspect**, click inside the estimate and expand **Full detail**. The two windows come straight from the saved rasters. Both previews use the original band's 2nd and 98th percentiles for each RGB channel. This display stretch does not change the exported reflectance. The map layer is bounded for responsiveness. The inspector uses a small native window even for large areas.
 
@@ -216,7 +222,7 @@ print(comparison["reference"])
 The ZIP contains two four-band GeoTIFFs, a paired preview, a text report, `run.json`, and the boundary and spread layer when applicable. GeoTIFF values are uint16 with scale 0.0001 and zero reserved for missing imagery. Both previews use the source colour stretch and can be downsampled. The exported grids retain their full dimensions.
 
 - **Consistency** checks the CRS, transform, fourfold grid dimensions, validity masks and 4 × 4 means after writing. Maximum allowed absolute difference is 0.000101 reflectance. Passing is expected by construction and cannot establish fine-resolution accuracy.
-- **Reduced-resolution test** averages complete source blocks to 40 m and predicts the known 10 m pixels. It compares the selected method with nearest neighbour and ordinary bicubic on identical valid pixels. This test is enabled by default for CPU and optional for AI.
+- **Reduced-resolution test** averages complete source blocks to 40 m and predicts the known 10 m pixels. It compares the selected method with nearest neighbour, ordinary bicubic and constrained bicubic on identical valid pixels. A higher RMSE means greater error. This test is enabled by default for CPU and optional for AI.
 - **Independent comparison** requires separately acquired, co-registered 2.5 m RGB-NIR surface reflectance with comparable spectral response, time and masks. Check these assumptions yourself. The function rejects grid mismatches. It reports common coverage, MAE, RMSE, bias and per-band RMSE, with an optional spatial error map.
 
 ```python
@@ -236,12 +242,20 @@ One Sentinel-2B L2A crop acquired on 2 November 2025, tile 43RDQ, processing bas
 | --- | ---: | ---: |
 | Nearest neighbour | 0.01085 | 0.01604 |
 | Ordinary bicubic | 0.01006 | 0.01460 |
-| GeoAstra CPU | 0.00970 | 0.01419 |
-| OpenSR, seed 42 | 0.01284 | 0.01793 |
+| CPU · Bicubic | 0.00970 | 0.01419 |
+| CPU · Refined | 0.00963 | 0.01406 |
+| AI · Fast, seed 42 | 0.01284 | 0.01793 |
+| AI · Balanced, seed 42 | 0.00958 | 0.01401 |
 
-Errors are in reflectance units across all four bands. This one-scene result gives no independent evidence of accuracy at 2.5 m. The simplified box averaging also differs from a real instrument response.
+This crop informed development. Errors are in reflectance units across all four bands. This one-scene result gives no independent evidence of accuracy at 2.5 m. The simplified box averaging also differs from a real instrument response.
 
-After installing the package, run [examples/lahore.py](examples/lahore.py) from a checkout to reproduce the CPU comparison. Add `--ai` with the AI extra installed for the OpenSR row. The script fetches the exact STAC item and uses the rectangular native window before any optional polygon clipping.
+After installing the package, run [examples/lahore.py](examples/lahore.py) from a checkout to reproduce the CPU comparison. Add `--ai` with the AI extra installed for both AI rows. The script fetches the exact STAC item and uses the rectangular native window before any optional polygon clipping.
+
+## Knoxville reconstruction benchmark
+
+Run `python examples/benchmark_balanced.py path/to/Knoxville.tif --ai` with the original file from [the Knoxville notebook](examples/Knoxville.ipynb). The script checks the file digest and uses three 384 × 384 windows outside the areas explored during development. It averages each 4 × 4 block and reconstructs the known 10 m grid with seed 42.
+
+Across 442,368 pixels in one scene, pooled four-band reflectance RMSE was 0.0215581 for CPU Bicubic, 0.0212982 for CPU Refined, 0.0288471 for AI Fast and 0.0210545 for AI Balanced on CPU. Balanced had the lowest error on all three windows. This reduced-scale test measures reconstruction of known data. It cannot verify the estimated 2.5 m features or guarantee the same ranking elsewhere.
 
 ## Development and attribution
 

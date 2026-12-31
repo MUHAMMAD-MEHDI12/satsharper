@@ -6,11 +6,14 @@ from pathlib import Path
 import sys
 from threading import RLock
 
+from .engine import AI_SHARE, CONTRAST_LIMIT
 from .jobs import checkpoint
 
 _INFERENCE_LOCK = RLock()
 CPU_QUERY_CHUNK = 512
+REFINED_MODES = ("refined", "opensr_balanced")
 AI_MODES = {
+    "opensr_balanced": ("dpm_solver++", 3, "Balanced · DPM-Solver++"),
     "opensr": ("dpm_solver++", 3, "DPM-Solver++"),
     "opensr_detail": ("ddim", 100, "DDIM"),
 }
@@ -149,6 +152,9 @@ def resolve(method: str, model=None, seed: int = 42, *, denoising=None):
         meta.update(
             Method="Custom model", Callable=getattr(model, "__qualname__", type(model).__name__), Seed=seed
         )
+    elif method == "refined":
+        meta.update(Method="Bicubic with residual back-projection", Device="CPU",
+                    Correction="One signed residual pass and source block means")
     elif method == "cpu":
         meta.update(Method="Bicubic interpolation with constrained block means", Device="CPU")
     elif method in AI_MODES:
@@ -167,8 +173,11 @@ def resolve(method: str, model=None, seed: int = 42, *, denoising=None):
             OpenSR=importlib.metadata.version("opensr-model"),
             Torch=importlib.metadata.version("torch"),
         )
+        if method == "opensr_balanced":
+            meta.update(Correction="Refined baseline + contrast-limited OpenSR residual",
+                        AI_residual_cap=AI_SHARE, local_contrast_cap=CONTRAST_LIMIT)
         if model.device_name == "cpu":
             meta["Autoencoder query chunk"] = CPU_QUERY_CHUNK
     else:
-        raise ValueError("Choose cpu, opensr or opensr_detail.")
+        raise ValueError("Choose refined, cpu, opensr_balanced, opensr or opensr_detail.")
     return model, meta

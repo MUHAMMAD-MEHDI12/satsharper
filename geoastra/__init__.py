@@ -21,7 +21,7 @@ def super_resolution(
     model=None,
     folder="geoastra_output",
     *,
-    method="cpu",
+    method="refined",
     seed=42,
 ):
     """Open the map tool.
@@ -31,12 +31,14 @@ def super_resolution(
     source   "open": free images without login. "earthengine": Google Earth Engine, needs project
     project  your Google Cloud project ID, only for Google Earth Engine
     model    your own model, a function (1, 4, 128, 128) -> (1, 4, 512, 512). Overrides method.
-    method   "cpu" (bicubic), "opensr" (AI fast) or "opensr_detail" (AI 100-step DDIM)
+    method   "refined" (CPU), "cpu" (legacy bicubic), "opensr_balanced",
+             "opensr" (AI fast) or "opensr_detail" (AI 100-step DDIM)
     seed     model sampling seed
     folder   the results are saved here
     """
-    if method not in ("cpu", "opensr", "opensr_detail"):
-        raise ValueError("Choose cpu, opensr or opensr_detail.")
+    from .model import AI_MODES
+    if method not in ("cpu", "refined", *AI_MODES):
+        raise ValueError("Choose refined, cpu, opensr_balanced, opensr or opensr_detail.")
     from .app import GeoAstra
     from .sources import EarthEngine, OpenData
 
@@ -74,12 +76,12 @@ def Map(center=(20.0, 0.0), zoom=2, **kwargs):
     return super_resolution(center=center, zoom=zoom, **kwargs)
 
 
-def sharpen(image, output=None, model=None, *, method="cpu", seed=42, encoding="auto", progress=None):
+def sharpen(image, output=None, model=None, *, method="refined", seed=42, encoding="auto", progress=None):
     """Write a checked GeoTIFF using CPU interpolation, OpenSR, or a custom model."""
     from pathlib import Path
     from tempfile import TemporaryDirectory
     from .core import NAMES, SCALE, Affine, save_tif
-    from .model import resolve
+    from .model import REFINED_MODES, resolve
 
     lr, crs, t = read_low_res(image, encoding=encoding)
     source = Path(image)
@@ -88,7 +90,8 @@ def sharpen(image, output=None, model=None, *, method="cpu", seed=42, encoding="
     if target.resolve() == source.resolve() or (target.exists() and target.samefile(source)):
         raise ValueError("Choose a different path to protect the original image.")
     predictor, info = resolve(method, model, seed)
-    hr = super_resolve(lr, predictor, seed=seed, progress=progress)
+    hr = super_resolve(lr, predictor, seed=seed, progress=progress,
+                       refine=model is None and method in REFINED_MODES)
     target.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=target.parent) as tmp:
         stage = Path(tmp) / "estimate.tif"
